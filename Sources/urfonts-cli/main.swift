@@ -264,7 +264,9 @@ case "remove-folder":
 case "inspect":
     var failed = false
     for url in expand(arguments) {
-        let faces = FontFileReader.faces(at: url)
+        // Inspect the same SFNT faces the scanner stores, not every CoreText
+        // named instance of a variable font.
+        let faces = (try? FontFileParser.parse(url: url)) ?? []
         if faces.isEmpty {
             print("\(url.path)\tno fonts")
             failed = true

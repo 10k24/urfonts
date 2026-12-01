@@ -49,7 +49,7 @@ struct ActivationIntegrationTests {
 
         for target in targets {
             let scope = CoreTextRegistrar().scope(of: URL(fileURLWithPath: target.path))
-            #expect(scope == .none)
+            #expect(scope == FontRegistrationScope.none)
         }
     }
 

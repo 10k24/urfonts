@@ -30,7 +30,7 @@ struct ActivationTests {
 
         func unregister(_ urls: [URL], scope: FontRegistrationScope) -> RegistrationReport {
             lock.lock()
-            for url in urls { scopes[url.path] = .none }
+            for url in urls { scopes[url.path] = FontRegistrationScope.none }
             lock.unlock()
             return RegistrationReport(
                 requestedCount: urls.count,

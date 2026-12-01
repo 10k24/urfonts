@@ -336,11 +336,13 @@ struct FamilyRow: View, Equatable {
         }
         .task(id: loadKey) {
             guard let preview else { return }
+            let sign = PerfSignposts.font.beginInterval("rowFont")
             loaded = await FontLoader.shared.font(
                 path: preview.path,
                 faceIndex: preview.faceIndex,
                 postscriptName: preview.postscriptName
             )
+            PerfSignposts.font.endInterval("rowFont", sign)
             updateLayout()
         }
         .onChange(of: layoutKey) { _, _ in
@@ -457,6 +459,7 @@ struct FamilyRow: View, Equatable {
             return
         }
         let font = PreviewLine.font(from: loaded.ctFont, size: sampleSize)
+        let sign = PerfSignposts.layout.beginInterval("rowLayout")
         previewLayout = PreviewLine.layout(
             text: sampleText,
             font: font,
@@ -464,6 +467,7 @@ struct FamilyRow: View, Equatable {
             height: rowHeight,
             maxLines: maxLines
         )
+        PerfSignposts.layout.endInterval("rowLayout", sign)
     }
 
     static func == (left: FamilyRow, right: FamilyRow) -> Bool {
@@ -538,11 +542,13 @@ struct FamilyTile: View, Equatable {
         )
         .task(id: loadKey) {
             guard let preview else { return }
+            let sign = PerfSignposts.font.beginInterval("tileFont")
             loaded = await FontLoader.shared.font(
                 path: preview.path,
                 faceIndex: preview.faceIndex,
                 postscriptName: preview.postscriptName
             )
+            PerfSignposts.font.endInterval("tileFont", sign)
         }
     }
 

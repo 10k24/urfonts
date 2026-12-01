@@ -220,6 +220,13 @@ These are the facts the design rests on. Verify before changing any of them.
 - `--headless scroll [--query ...] [--rows]` measures the real browser list
   offscreen. `--rows` moves one row per step, which matches normal scrolling;
   without it the driver jumps across the list and measures worst-case row churn.
+- `--perf-scroll <ready-file>` drives the real browser list, or the grid with
+  `--grid`, in an onscreen window for Instruments. `scripts/perf-scroll.sh
+  [seconds] [--grid]` records Core Animation Commits and samples RSS without
+  manual scrolling; it deliberately activates the app, unlike the headless
+  scenarios. `scripts/perf-launch.sh` records three App Launch traces and reports
+  the median to the initial frame. The ready file is a marker for the attach
+  step, not user input.
 - Grid tiles honor the sample size, shrink only for tile height and truncate
   horizontally. List rows wrap and truncate with ASCII periods. Both inset
   horizontally so italic overhangs survive.

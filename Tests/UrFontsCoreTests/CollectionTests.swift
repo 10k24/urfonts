@@ -31,7 +31,7 @@ struct CollectionTests {
         let id = try database.createCollection(name: "Client A")
         try database.addFaces(faceIDs, toCollection: id)
 
-        var collections = try database.collections()
+        let collections = try database.collections()
         #expect(collections.count == 1)
         #expect(collections[0].name == "Client A")
         #expect(collections[0].faceCount == faceIDs.count)

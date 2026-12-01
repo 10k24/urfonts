@@ -20,7 +20,9 @@ struct ContentView: View {
         .frame(minWidth: 900, minHeight: 600)
         .task {
             await model.start()
-            if !CommandLine.arguments.contains("--headless"), !hasSeenWelcome {
+            if !CommandLine.arguments.contains("--headless"),
+               !CommandLine.arguments.contains("--perf-scroll"),
+               !hasSeenWelcome {
                 showWelcome = true
             }
         }

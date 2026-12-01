@@ -13,15 +13,43 @@ Record results in `BENCH.md` with the machine, OS, toolchain and library size.
 
 ## Warm launch
 
+The automated pass records three App Launch traces and reports the median time
+from process start to the initial frame:
+
+```sh
+./scripts/perf-launch.sh 3
+```
+
+This is not a first-painted-row measurement; the App Launch template stops at
+the initial frame. For the manual trace:
+
 ```sh
 ./scripts/perf-window.sh launch 20
 ```
 
-That records the `App Launch` template, then opens the trace. Read the launch
-duration to first frame. Budget: under 400 ms from launch to first painted row.
-Run it three times and keep the median.
+Read the launch duration to first frame. Budget: under 400 ms from launch to the
+first painted row. Run it three times and keep the median.
 
 ## List scroll
+
+The automated pass drives the real browser window and records Core Animation
+Commits:
+
+```sh
+./scripts/perf-scroll.sh 30
+```
+
+It builds the app, launches the internal `--perf-scroll` driver, records for 30
+seconds, samples RSS every 200 ms, then opens the trace. No manual scrolling or
+focus is required. Use the commit-interval table for app main-thread commit
+durations. The gap between commits includes the driver's own 60 Hz wait, so it is
+not a frame-time gate; the `scrollStep`, `rowFont` and `rowLayout` signposts
+isolate app work. Display-wide frame lifetimes from the Hitches instrument are
+not a substitute for the manual trackpad protocol.
+
+The run prints RSS p50, p95 and max at the end. Budget: under 300 MB.
+
+For hitch counts and a manual trackpad pass:
 
 1. Open `build/UrFonts.app`, choose All Fonts, List, and the 42 pt sample.
 2. Run:
@@ -39,12 +67,24 @@ Repeat for a search result and for a collection with a few hundred families.
 
 ## Grid scroll
 
-Same as list scroll, with Grid selected. Record FPS and the longest hitch. The
-budget is 60 fps. Keep the grid at four columns if the window is wide enough.
+The automated pass runs the same driver in grid mode:
+
+```sh
+./scripts/perf-scroll.sh 30 --grid
+```
+
+Use the commit-interval table for grid commit durations and the printed RSS
+figures. The budget is 60 fps; commit work must stay under 8.3 ms. For a manual
+trackpad pass, select Grid, record with `./scripts/perf-window.sh scroll 30`, and
+read FPS and the longest hitch. Keep the grid at four columns if the window is
+wide enough.
 
 ## Steady RSS
 
-With the app running after a 30-second scroll:
+The automated list and grid runs already sample RSS every 200 ms and print p50,
+p95 and max. Budget: under 300 MB.
+
+For a manual sample after a 30-second scroll:
 
 ```sh
 pid=$(pgrep -n -f 'UrFonts.app/Contents/MacOS/UrFonts')
@@ -65,6 +105,7 @@ confirmed scope under 250 ms.
 
 ## Record
 
-Copy the numbers into `BENCH.md` under Results. Add the method and any caveat
-next to the table, including which template produced each number. Do not adjust a
-budget to make a run pass; fix the cause or record the miss.
+Copy the numbers into `BENCH.md` under Real-window results. Keep the historical
+fixture and offscreen rows separate. Add the method and any caveat next to the
+table, including which template produced each number. Do not adjust a budget to
+make a run pass; fix the cause or record the miss.

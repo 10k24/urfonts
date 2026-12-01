@@ -57,7 +57,14 @@ else
         --template "$template" \
         --attach "$pid" \
         --time-limit "${seconds}s" \
-        --output "$trace"
+        --output "$trace" &
+    record_pid=$!
+    # --time-limit is ignored for some attach recordings; stop explicitly.
+    sleep "$seconds"
+    if kill -0 "$record_pid" 2>/dev/null; then
+        kill -INT "$record_pid" 2>/dev/null || true
+    fi
+    wait "$record_pid" || true
 fi
 
 echo "$trace"

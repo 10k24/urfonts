@@ -325,8 +325,8 @@ final class AppModel {
         switch scope {
         case .all:
             guard let familyIDs else { return snapshot.faceCount }
-            return snapshot.faces.reduce(0) {
-                $0 + (familyIDs.contains($1.familyKey) ? 1 : 0)
+            return snapshot.families.reduce(0) {
+                $0 + (familyIDs.contains($1.id) ? $1.faceCount : 0)
             }
         case .active:
             return snapshot.faces.reduce(0) { count, face in
