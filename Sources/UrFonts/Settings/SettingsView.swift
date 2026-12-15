@@ -75,7 +75,7 @@ struct SettingsView: View {
                 Button("Export Settings…") { exportSettings(using: model) }
                 Button("Import Settings…") { importSettings(using: model) }
             }
-            Text("Versioned JSON with folders, collections, samples and preview settings.")
+            Text("Versioned JSON with folders, collections, samples, preview settings and ignored folder paths.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

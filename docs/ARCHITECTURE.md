@@ -71,11 +71,13 @@ Core directories:
 ## Persistence
 
 - Library: `~/Library/Application Support/Ur Fonts/library.sqlite3`, SQLite
-  through GRDB with WAL and ordered migrations. It is a rebuildable index.
+  through GRDB with WAL and ordered migrations. Index tables are rebuildable
+  from font folders; saved samples and ignored paths are user-created and are
+  kept only through settings export, not automatic index rebuilds.
 - User data: `~/Library/Application Support/Ur Fonts/collections.sqlite3`,
   owned by `UrFontsUserData`. It holds append-only `collection_events` with no
   foreign keys to faces. The library database has no collection tables after
-  the one-time migration. A launch and two-minute timer check `MAX(seq)` and
+  the one-time migration. Launch and periodic checks compare `MAX(seq)` and
   create a verified backup only when events changed.
 - Existing library tables: `folder`, `file`, `face`, `activation`,
   `excluded_path`, `sample`, `sync_cursor`. The wider schema sketch in
@@ -87,8 +89,9 @@ Core directories:
 - Collection entries store a face key plus PostScript/family/style metadata, so
   membership survives a different folder layout, an offline volume and a font
   row disappearing.
-- Preferences: `~/Library/Preferences/com.10k24.urfonts.plist` holds appearance,
-  system-font visibility and file-name fallback. The README lists the exact keys.
+- Preferences: `~/Library/Preferences/com.10k24.urfonts.plist` holds
+  `urfonts.appearance`, `urfonts.showSystemFonts`, `urfonts.fallbackFileNames`,
+  `urfonts.hasSeenWelcome` and `urfonts.selectedSampleID`.
 - Settings export is versioned JSON. It carries folders, collections (by
   PostScript name), samples, preview settings and ignored paths. A newer file is
   rejected, never silently accepted. Export/import and the filename fallback live
@@ -126,9 +129,10 @@ share `PreviewMetrics.controlScale`.
 testable without the app. Search covers family, style and PostScript names using
 a lowercased UTF-8 blob. `SearchQuery` owns tokenization: whitespace-separated
 terms are required in any order anywhere in the blob. Browser, snapshot and host
-search share that matcher. Language and character facets wait on the coverage
-index. Coverage is a manual second pass because re-reading the library is
-expensive and cloud folders can block.
+search share that matcher. Character filters query lazily loaded coverage
+ranges; language filters wait on a language-level coverage pass. Coverage is a
+manual second pass because re-reading the library is expensive and cloud folders
+can block.
 
 ## Cloud folders
 
@@ -177,8 +181,8 @@ and assert that the process never becomes active. They render real views
 offscreen with `ImageRenderer` or `NSHostingView` and write artifacts under the
 temporary directory.
 
-`scripts/ci.sh` is the deterministic gate: unit tests, Release build, a
-23,000-font fixture with cold-index and one-file delta budgets, a search p99
+`scripts/ci.sh` is the deterministic gate: unit tests, Release build, a large
+generated fixture with cold-index and one-file delta budgets, a search p99
 budget, headless scenarios and bundle assembly. CI runs it on a macOS runner with
 a current Xcode. `scripts/test.sh` adds the network-dependent Google render
 locally. `act` cannot emulate macOS runners, so workflow changes are validated

@@ -81,13 +81,13 @@ the flattened export inset to the 824 px Big Sur body.
 ```
 
 `build-icons.sh` runs `actool` for `Assets.car`, then regenerates
-`UrFonts.icns` from the legacy PNG with `sips` and `iconutil`. It fails with a
-clear message when a source is missing.
+`UrFonts.icns` from the legacy PNG with `sips` and `iconutil`. It fails when the
+Icon Composer package is missing and warns when the legacy PNG is missing.
 
 Set `URFONTS_LEGACY_ICON=1` to skip `actool` and build only the `.icns`.
 `build-app.sh` keeps the app buildable if `actool` fails, and `scripts/ci.sh`
-uses the legacy path because the runner's Xcode 26.3 asset agent crashes on the
-layered raster icon. Release builds require `Assets.car`; `make-dmg.sh` refuses
+uses the legacy path because the runner's asset agent can crash on the layered
+raster icon. Release builds require `Assets.car`; `make-dmg.sh` refuses
 to package without it.
 
 `UrFonts.icon` is authored by hand in Icon Composer; this repo does not generate

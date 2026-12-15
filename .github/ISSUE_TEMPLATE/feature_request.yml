@@ -47,4 +47,4 @@ body:
     attributes:
       label: Library scale
       description: Roughly how many fonts do you manage, and where do they live?
-      placeholder: "e.g. 20,000 fonts in Dropbox and local folders"
+      placeholder: "e.g. tens of thousands of fonts in local and cloud-synced folders"

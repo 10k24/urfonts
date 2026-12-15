@@ -39,7 +39,7 @@ CI runs `scripts/ci.sh` on a GitHub-hosted macOS runner. That script covers:
 
 - `swift test`
 - a Release build
-- a 23,000-font generated fixture, a cold index under 30 s, CLI stats and search
+- a large generated fixture, a cold index under 30 s, CLI stats and search
 - a one-file delta under 50 ms
 - a search p99 under 16 ms
 - a hygiene check for font, database and signing files in the tree
@@ -81,7 +81,8 @@ leaves it out.
 
 ## Architecture rules
 
-- Feature logic goes in a deep module in `UrFontsCore`. The app target is UI and
+- Feature logic goes in a deep module in `UrFontsCore`, except user-owned
+  collection data, which belongs to `UrFontsUserData`. The app target is UI and
   orchestration.
 - `AppModel` owns state; views render and send commands through the command seam.
 - Anything that walks the library or reads a font file runs off the main actor.
@@ -115,7 +116,7 @@ leaves it out.
 
 - Versions follow Semantic Versioning. Before 1.0, minor releases may include
   breaking changes; patch releases stay compatible.
-- Tags are `vMAJOR.MINOR.PATCH`. `CFBundleShortVersionString` matches the tag and
+- Tags are prefixed with `v` and match `CFBundleShortVersionString`.
   `CFBundleVersion` increments for every build.
 - `CHANGELOG.md` keeps changes under `Unreleased` until a tag, then moves them to
   a version heading with the release date.

@@ -49,7 +49,7 @@ public struct CatalogFace: Sendable, Identifiable, Equatable {
 }
 
 /// Name-table values used by some web subsets instead of a real identity.
-/// Fontshare exports, for example, write the literal `false` for ids 1, 4 and 6.
+/// Some exports, for example, write the literal `false` for ids 1, 4 and 6.
 enum PlaceholderFontName {
     private static let values: Set<String> = [
         "false", "none", "null", "undefined", "untitled", "nil",

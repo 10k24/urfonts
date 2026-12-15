@@ -12,7 +12,7 @@ code change.
 - Build: `swift build -c release`
 - Real library: 24,184 fonts for the current real-window rows. The historical
   offscreen rows below were measured earlier against 24,901 fonts across 3,211
-  families, Dropbox folders materialized locally. Re-run before comparing
+  families, cloud-synced folders materialized locally. Re-run before comparing
   against the current library.
 
 ## Commands

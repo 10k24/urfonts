@@ -7,15 +7,10 @@ versions may change behavior.
 
 ## [Unreleased]
 
-Current pre-release: **0.2**. Source-only; not released.
+Current pre-release. Source-only; not released.
 
 ### Added
 
-- Collections now live in `collections.sqlite3`, an append-only event log owned
-  by the `UrFontsUserData` target. The store has no foreign keys to the font
-  index, records automatic backups, and is not linked into the scanner or CLI.
-  Backups are checked on launch and every 120 seconds through a read-only
-  sequence check, then created only when the event log changed.
 - Automated real-window performance capture: `scripts/perf-launch.sh` for the
   three-run launch median and `scripts/perf-scroll.sh` for list/grid commits,
   RSS sampling and signpost timing.
@@ -79,12 +74,13 @@ Current pre-release: **0.2**. Source-only; not released.
 ### Fixed
 
 - Search treats the query as whitespace-separated terms that may appear in any
-  order, so `baskerville new itc` and every other word order return the same
-  families. Browser, CLI and Google Fonts host search share one matcher.
-- Re-parsing a changed file preserves collection membership. Face deletion for a
-  re-parse cascaded `collection_item` rows away; collections are now an
-  append-only user-data store with no foreign keys to faces, and the legacy rows
-  were migrated with a verified backup.
+  order, so word order does not change results. Browser, CLI and Google Fonts
+  host search share one matcher.
+- Collections now live in an append-only user-data store owned by
+  `UrFontsUserData`, with no foreign keys to the font index and no link from the
+  scanner or CLI. Automatic backups run on launch and periodic checks, writing
+  only when the event log changed. Re-parsing a changed file can no longer alter
+  collection data, and legacy rows were migrated with a verified backup.
 - Background scans no longer run while Ur Fonts is inactive or the session is
   locked. FSEvents buffers paths and applies them on activation. Cloud roots get
   no automatic full scan until focus, at most once per six hours, and already

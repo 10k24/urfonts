@@ -53,6 +53,8 @@ Locked decisions:
 - **Slider debounce check.** Confirm the size slider is smooth with derived
   fonts on the full library in a real window; add debounce only if a
   measurement shows it is needed.
+- **Sidebar row inset.** Flat sidebar rows keep extra leading padding from the
+  outline gutter; fix and verify in a live window.
 - **Offscreen scroll baseline.** The historical offscreen row-step p99 is above
   the 8.3 ms budget, while real-window commit and signpost work is under it (see
   `BENCH.md`). Keep the offscreen figure as a regression signal; do not relax
@@ -83,10 +85,6 @@ Locked decisions:
 - **Collection polish.** Nested collections, multi-select adds. Reordering needs
   an AppKit or custom-list solution; `List`/`OutlineGroup` swallow row drag and
   drop.
-- **Restore lost collection entries.** The current database has only the
-  surviving Jamati entries; `10k24`, `30 Love` and `Midjourney` have none.
-  Recover only from an approved backup or the user's explicit font list, through
-  the collection UI. Never import silently.
 - **Tags.** User tags with colors, auto tags from PANOSE, name and outline
   heuristics.
 - **Notes and ratings.**
@@ -146,8 +144,8 @@ a font.
   exceeded.
 - **Database recovery.** A failed migration or corrupt database must show a
   readable recovery path, not a blank app. Keep a backup before migrations.
-- **Attribution.** `NOTICE` records MIT-derived Cicero code and bundled data
-  licenses.
+- **Attribution.** `NOTICE` records third-party dependencies, derived code and
+  bundled data licenses.
 - **App icon.** Manual design tasks:
   - Keep the mark inside the macOS 824 px icon body. The circle guide is not
     the macOS mask; the system applies a rounded rectangle.
@@ -171,93 +169,6 @@ a font.
   initial frame and the snapshot patch benchmark are recorded in `BENCH.md`.
 - **Release automation.** Run the signed and notarized release once a Developer
   ID certificate is available.
-
-### FontBase parity verification
-
-Everything to clear before claiming parity with FontBase's free tier. Missing
-features are listed too, so the gap is explicit rather than implied.
-
-**Library and indexing**
-
-- The real library across the Dropbox folders: cold index, warm start, full
-  rescan, memory.
-- CFF/OTF, TTC/OTC, variable fonts: names, axes, units per em, feature tags.
-- Cloud-backed folders: no hang on placeholders, sane behavior when offline.
-- Delta: add, modify, delete and rename one file; watched event, cursor replay
-  and focused sweep all see it.
-- Duplicate PostScript names across folders are reported, not silently merged.
-
-**Activation**
-
-- Activate/deactivate from list, font sheet and collection; confirmation and
-  dots update.
-- Quit and relaunch: journal reconciles, dots match fontd.
-- Reboot persistence.
-- Fonts in `~/Library/Fonts`, `/Library/Fonts` and system folders stay locked.
-- Duplicate registration errors are treated as success only when scope matches.
-- Removing or ignoring a folder deactivates its active faces first.
-- Another app sees an activated font; Adobe may need a relaunch.
-
-**Browsing and preview**
-
-- Trackpad scroll through the full family list and a search result without lag.
-- Search; kind, italic, bold, script and character filters; system toggle;
-  sorting; font/file counts.
-- List/grid, wrapping, truncation, presets, status bar size, colors, swap,
-  separators over light and dark preview backgrounds.
-- Saved samples: create, update, select, delete, relaunch.
-- Collections: create, rename, delete, add/remove family, filter, missing-file
-  retention.
-- Nested folder tree: expand/collapse, selection by subfolder, counts, watched
-  icon and folder context menus.
-- Sidebar counts are fonts (faces) for All Fonts, folder tree nodes and
-  collections; folder tooltips keep file counts.
-- Active sidebar: count matches the activation journal; activating and
-  deactivating a family moves it in and out; partial families appear; the empty
-  state explains how to populate it.
-- Window subtitle: All Fonts shows the library font total; a folder or collection
-  shows its own face total; search shows "x of scope total fonts"; hiding system
-  fonts moves the hidden faces into the "of" denominator; Warnings shows only
-  its warning count. The footer shows the latest action and preview size.
-- Add Fonts: choose files and drop files/folders on the browser; files inside an
-  indexed folder join it, outside files appear under their parent directory.
-- Warnings: badge matches duplicate plus missing counts; duplicate names exclude
-  missing files; each type collapses and expands; reveal and copy path work.
-
-**Coverage and scripts**
-
-- Coverage index on the full library: time, progress, stop and resume.
-- Script and character filters return the expected fonts.
-- Script-aware previews; native-speaker review per script (backlog).
-
-**Font page**
-
-- Styles, variable axes, glyph map, sections, search, SVG copy, OpenType feature
-  list, info.
-- Missing characters render .notdef without crashing.
-
-**Settings**
-
-- Export/import round trip; newer-version file rejected; usable from a dotfiles
-  repo.
-
-**FontBase handoff**
-
-- Deactivate all in FontBase and quit. Ignore its cache folder in the sidebar
-  (or move it out) so copies do not appear as installed duplicates.
-- Add its folders manually; compare family and collection counts with FontBase.
-- Recreate collections, activate the previous set, confirm no duplicate
-  PostScript conflicts.
-- Decide whether manual folders are enough or a read-only importer is worth it.
-
-**Missing for parity (not verification)**
-
-- OpenType feature filtering.
-- GlyphsApp language parity.
-
-**Release**
-
-- Notarization, Sparkle, Homebrew cask, README/help, donation, Apache/NOTICE.
 
 ### Backlog (lowest priority)
 
@@ -309,7 +220,7 @@ features are listed too, so the gap is explicit rather than implied.
   `scripts/register-spike.sh` and the opt-in duplicate fixture test. Still needs
   an external volume, a cloud-synced folder, Font Book's view of a registered
   fixture, and a reboot.
-- **Real library.** The Dropbox folders are indexed and were split from the
+- **Real library.** Provider-backed folders are indexed and were split from the
   provider root without re-reading. Still needs a spot check of parsed names
   after the file-name fallback, and a timed full rescan per folder.
 - **Real window scroll.** Real-window commit and signpost timings are recorded
@@ -319,35 +230,35 @@ features are listed too, so the gap is explicit rather than implied.
   smoothness and the no-results footer were fixed and checked in headless
   captures; each still needs one pass in the live window.
 - **Duplicate metadata in third-party files.** A file can carry another font's
-  name table: a file named `Manera-Regular.otf` reports family `New Font` and
-  PostScript `NewFont-Regular`, so it groups with the real New Font file. This is
-  font metadata, not a preview-cache leak. The detail page shows each file path
-  and marks the shared PostScript name. Never rewrite the font file.
-- **Duplicate file versions.** Under `wk13_exports`, `Referential Mono 0.970_1`
-  shows its wk13 preview and checkbox; its missing FontBase copy is disabled as
-  missing; activating the preferred copy disables the same-style alternate.
-  Different styles that share a PostScript name can activate together.
+  name table, so its filename can disagree with its family and PostScript names
+  and it groups with the family named in the metadata. This is font metadata,
+  not a preview-cache leak. The detail page shows each file path and marks the
+  shared PostScript name. Never rewrite the font file.
+- **Duplicate file versions.** Versioned copies of a family show their own
+  preview and checkbox; a missing installed copy is disabled as missing, and
+  activating the preferred copy disables the same-style alternate. Different
+  styles that share a PostScript name can activate together.
 - **Duplicate PostScript styles.** Activate a family whose styles all share one
   PostScript name; every preferred style must register and journal. An installed
   font that owns the name stays an orange warning and remains activatable.
 - **Activation in the real app.** Click a library family, confirm another app
   sees the font, quit and relaunch, and confirm the dot and journal survive.
   No fontd integration test runs in CI.
-- **Watching a real folder.** Drop a font into a watched Dropbox folder and
-  confirm it appears within the debounce without a full rescan. Quit, change a
-  watched folder while closed, and relaunch: confirm cursor replay applies the
-  delta without a full scan, and that no scan runs while the app is backgrounded.
+- **Watching a real folder.** Drop a font into a watched folder and confirm it
+  appears within the debounce without a full rescan. Quit, change a watched
+  folder while closed, and relaunch: confirm cursor replay applies the delta
+  without a full scan, and that no scan runs while the app is backgrounded.
   Confirm the rare cloud sweep still reconciles materialized files.
-- **Cloud placeholders.** Dataless and iCloud placeholders are skipped with
+- **Cloud placeholders.** Dataless and online-only placeholders are skipped with
   `skippedCloud`; files never indexed create no row and no warning. Indexed files
   that become online-only keep their faces and show as unavailable; materialized
   files index normally. Covered with an injected placeholder predicate. Still
-  needs one real online-only Dropbox/iCloud folder and a read-timeout check.
+  needs one real cloud-synced folder and a read-timeout check.
 - **Cloud access errors.** URLError and POSIX timeout/offline failures map to a
   retryable cloud message and raise an alert after a scan. Needs a real
   disconnected/timeout check against a provider-backed folder.
 - **Coverage on the real library.** Index the full library and confirm the time
-  is acceptable on the Dropbox-backed folders; check that script filters and
+  is acceptable on cloud-backed folders; check that script filters and
   script-aware previews match the drawn faces, especially CJK and Arabic.
 - **Scroll isolation and smoothness.** Scroll each folder, switch away and back,
   and confirm it returns to its own top family. Scroll the full family list and
@@ -358,8 +269,8 @@ features are listed too, so the gap is explicit rather than implied.
 - **Collections in the live UI.** Create one from the sidebar and one from a
   family, add/remove members, select the collection, rename and delete it.
 - **System fonts in the live UI.** Toggle Show system fonts off and on; confirm
-  the count changes and leading dots disappear from Apple families. Confirm the
-  former "." family now shows its filename or real name, including TWK Everett.
+  the count changes and leading dots disappear from Apple families. Confirm a
+  former "." family now shows its filename or real name.
 - **Presets and sorting.** Check the four presets wrap or truncate correctly in
   list and grid, the status bar size slider is independent, and system families
   sort alphabetically with dots stripped.
@@ -367,10 +278,10 @@ features are listed too, so the gap is explicit rather than implied.
   import, and confirm folders, collections, samples, preview and ignored folder
   paths return.
 - **No font fallback.** Type Arabic or another unsupported string into a Latin
-  font preview; missing characters show the font's `.notdef`, never GeezaPro or
-  another installed font. The Arabic auto-sample is not chosen unless the drawn
-  face covers every sample character, including in a family that mixes a
-  Latin-only preferred file with a script-covering sibling.
+  font preview; missing characters show the font's `.notdef`, never another
+  installed font. The Arabic auto-sample is not chosen unless the drawn face
+  covers every sample character, including in a family that mixes a Latin-only
+  preferred file with a script-covering sibling.
 - **Text growth direction.** Drag the status bar size slider from small to
   large; text should grow downward (or symmetrically while it fits), never only
   upward. The slider stays accent blue while the window is active.
@@ -404,246 +315,86 @@ features are listed too, so the gap is explicit rather than implied.
   need a live window.
 - **Axis slider smoothness.** The sheet now draws a fixed point size and changes
   only the variation, so weight changes no longer rescale the sample. Confirm
-  300–400 interpolates smoothly on a real variable font.
+  weight changes interpolate smoothly on a real variable font.
 
 ## Done
 
-- **Fixture library.** `FixtureGen` writes a large batch of valid TTFs with
-  unique family, style and PostScript names; CoreText and the checksum test read
-  them back.
-- **Headless harness.** `--headless focus-check` proves the process never
-  activates while creating and backing a window; `render`, `browser`, `scroll`,
-  `detail`, `settings` and `google-detail` cover the real views offscreen.
-- **CI gate.** `.github/workflows/ci.yml` runs `scripts/ci.sh` on `macos-15`;
-  `actionlint` validates it because `act` cannot emulate macOS runners.
-- **Project docs.** `docs/ARCHITECTURE.md` maps modules and data flow;
-  `CONTRIBUTING.md` covers setup, gate, style and support; `CHANGELOG.md` tracks
-  unreleased changes.
-- **Bench harness.** `--headless bench` times snapshot load and the search
-  rebuild; `scripts/bench.sh` times a cold fixture index and row scrolling;
-  `BENCH.md` records the method, environment and raw numbers.
-- **Index, search and delta gate.** `scripts/ci.sh` fails when the full fixture
-  cold index exceeds 30 s, a one-file delta exceeds 50 ms, or search p99 exceeds
-  16 ms.
-- **Release templates.** Bug and feature issue forms, a pull request checklist
-  and a versioning policy.
-- **Release DMG.** `scripts/make-dmg.sh` builds and verifies
-  `build/UrFonts-<version>.dmg` and optionally signs and notarizes it;
-  `docs/RELEASING.md` is the release checklist.
-- **App icon artwork.** New UR mark from the flattened Icon Composer export,
-  compiled into `Assets.car` and `UrFonts.icns`. Explicit default, dark and
-  tinted fills in `icon.json`; `Assets.car` exposes Aqua, DarkAqua and tintable
-  renditions.
-- **Help and first run.** ⌘? help window and a one-time welcome sheet covering
-  read-only files, adding a folder and global activation.
-- **About panel.** Studio byline, version, build number, copyright and a
-  repository link in the standard macOS About panel; local builds also show a
-  development timestamp.
-- **Style dedupe.** Family counts are unique styles, not files. One preferred
-  file per style (readable, non-WEB, OTF then TTF, path order); the family
-  checkbox activates all preferred styles. Alternates are marked in the sheet.
-  Placeholder name tables (`false`, `none`, …) are ignored, which removes the
-  bogus Fontshare WEB families.
-- **Scoped reload.** The toolbar reload scans the selected folder or subfolder
-  only and skips the snapshot rebuild when the scan finds no changes.
-- **Repo hygiene.** No fonts, databases, signing material or generated icons are
-  tracked; `scripts/ci.sh` rejects forbidden files.
-- **Real-window perf capture.** `scripts/perf-window.sh` records App Launch and
-  Animation Hitches traces; `scripts/perf-launch.sh` reports a three-run launch
-  median; `scripts/perf-scroll.sh` records list/grid Core Animation commits and
-  samples RSS without manual scrolling. `docs/PERF.md` defines the protocol and
-  `BENCH.md` records the results.
-- **In-app help.** A ⌘? Help window covers the library, activation, previews,
-  warnings, Google Fonts and known limits; `--headless help` renders it.
-- **List container.** Fixed-height SwiftUI lazy stack chosen over `NSTableView`
-  by `--headless list-spike`; the real browser re-measures in Phase 2.
-- **Core skeleton.** SwiftPM package, GRDB schema with WAL, and `LibraryLocation`
-  for the default database path.
-- **Font parser.** Reads `head`, `hhea`, `OS/2`, `name`, `fvar`, handles `.ttc`
-  collections, and normalizes metrics by units per em. Damaged data throws, never
-  crashes.
-- **Scanner.** Prefetched resource keys, stamp-map delta detection, bounded
-  parallel parse, removed files marked missing, one transaction per scan.
-- **Catalog and CLI.** Immutable family/face snapshot with in-memory search;
-  `urfonts-cli index`, `search`, `stats`; fixture library indexes and rescans
-  inside the budget.
-- **Browser shell.** Sidebar with All Fonts, Active, Hosts, folders, warnings,
-  collections, toolbar search, list/grid toggle and filters.
-- **Rows and previews.** Uniform family rows whose height fits the longest
-  visible sample, fixed-height grid tiles, one `CTLine` per row in `Canvas`,
-  `FontLoader` LRU with process-local CTFonts, variable-font badge.
-- **Preview face identity.** Catalog faces resolve through `FontLoader` by
-  PostScript name; a variable font or collection never previews or maps glyphs
-  from a named instance of another face.
-- **Preview settings.** Sample text, size, text color and background color,
-  applied live to every row and tile.
-- **Browser snapshot.** `--headless browser` renders the real window offscreen,
-  asserts it never activates, and writes a PNG.
-- **App bundle.** `scripts/build-app.sh` assembles and ad-hoc signs
-  `build/UrFonts.app` so the app launches as a normal foreground app.
-- **Sidebar selection.** All Fonts and folders use a real selection enum, so
-  every row selects and highlights.
-- **Footer layout.** Detail content and the status bar are a pinned VStack; the
-  no-results state no longer lifts the footer or leaves a gap.
-- **Preview sizing.** One CTFont per face; size changes derive with
-  `CTFontCreateCopyWithAttributes`, so the slider cannot blank or reload previews.
-- **Grid fitting.** Tiles honor the sample size, shrink only for tile height and
-  truncate with ASCII periods; list rows wrap and truncate.
-- **Folder management.** Remove Folder with confirmation, `urfonts-cli folders`
-  and `remove-folder`, and `split-folder` to adopt existing rows into subfolders
-  without re-reading fonts.
-- **Dropbox library split.** The Dropbox root was replaced by its font folders,
-  keeping parsed data.
-- **Activation engine.** Actor with activate, deactivate and reconcile; success
-  measured with `CTFontManagerGetScopeForURL`; every confirmed face journaled.
-- **Activation safety.** System Fonts folders are skipped and locked; library
-  files with duplicate PostScript names activate together; an installed
-  PostScript owner is an orange warning; re-parse preserves the journal.
-- **Activation UI.** Trailing activation square on rows and tiles with none,
-  partial, all and installed states; click activates or deactivates the whole
-  family.
-- **Watcher.** FSEvents carries file/directory flags and event IDs; file events
-  delta-scan, directory events scan their subtree, and dropped/root events force
-  a full root scan. Focus-gated sweeps and a persisted `sync_cursor` replay close
-  the gap across relaunches.
-- **Scanner.** One `stat` per item for type, size, inode, mtime and dataless
-  state; stamp-map delta detection, bounded parallel parse, removed files marked
-  missing, one transaction per scan. Already-cloud rows are not rewritten.
-- **Focus-gated scanning.** No automatic scan runs while the app is inactive or
-  the session is locked. Buffered FSEvents paths apply on activation; cloud
-  provider roots full-scan only after focus, at most once per six hours. A scan
-  in flight is cancelled when focus is lost.
-- **Delta snapshot patch.** Deltas of up to 200 changed files rebuild only the
-  affected families and merge them into the previous snapshot; larger deltas,
-  fallback-name mode and family-key collisions fall back to a full rebuild.
-- **CLI inspection.** `urfonts-cli inspect` reports the SFNT faces the scanner
-  stores, not every CoreText named instance of a variable font.
-- **Scan serialization and safe errors.** One shared `LibraryScanner` actor
-  serializes watcher, sweep, rescan and import scans. `apply` reuses a globally
-  existing file row instead of inserting a duplicate. Raw database errors are
-  logged and replaced with safe UI text; no SQL reaches an alert.
-- **Cloud placeholders and errors.** Online-only placeholders are skipped with
-  `skippedCloud`; files never indexed create no row and no warning. Indexed files
-  that become online-only keep their faces and show as unavailable. Materialized
-  files return on the next scan. Timeouts and offline failures map to a retryable
-  cloud message through `CloudAccess`.
-- **Watched folders in the UI.** Add Folder offers Watch or One-time Scan;
-  sidebar eye icon and Watch/Stop Watching actions.
-- **Canonical paths.** Scanner and watcher agree on `realpath`; delta scans
-  touch only the changed paths.
-- **Font page.** Double-click or context menu opens a sheet with a large preview,
-  style list with per-style activation, variable axes, info, reveal and copy.
-  Each style row has a context menu for Copy Filename, Copy PostScript Name,
-  Copy File Path and Reveal in Finder. The Info actions include Copy Family
-  Name. The header shows style and file counts; Info is labeled Preview File and
-  names the preview style.
-- **Variable preview.** Axis sliders rebuild the CTFont from a variation
-  descriptor; preview updates live.
-- **Glyph map.** Character grid from `CTFontCopyCharacterSet`, search by
-  character or code point, click copies the character, context menu copies the
-  code point.
-- **Naming fallback.** A setting substitutes the file stem for punctuation-only
-  family names and `Regular` for punctuation-only styles; applied at snapshot
-  build, no rescan.
-- **Saved samples.** Named preview samples stored in SQLite with text, size and
-  hex colors. Preview text is the first field, autofocused from ⌘E; picking a
-  sample applies it, Update stores edits, Save as Sample always creates a new one.
-- **Scroll performance.** Per-tick `@State` writes moved to a reference-type
-  cache; filtered rows are a stored array rebuilt only on input changes; search
-  scans UTF-8 bytes. The status line and window subtitle report fonts in the
-  current sidebar scope. Offscreen row-step benchmark stays near one frame at
-  the median on the full library.
-- **Facet filters.** Static versus variable, has italic, has bold, script, all
-  combined with text search; logic lives in `CatalogFilter` and is unit-tested.
-- **Coverage index.** `cmap` parsing for formats 4 and 12, script mask and exact
-  codepoint ranges per face, batched background indexer, CLI `index-coverage`,
-  and an Index Coverage action in the filter popover.
-- **Character filter.** "Contains characters" requires every scalar in the
-  loaded ranges; filters combine with script, kind, italic and bold.
-- **Collections.** Append-only `collections.sqlite3` via `UrFontsUserData`;
-  create, rename, delete; add or remove a family from the row context menu;
-  sidebar selection filters by collection; entries survive a missing font.
-  Context menu activates or deactivates all stored faces. The list is always
-  alphabetical because there is no drag reordering.
-- **Collection isolation.** The library scanner, watcher, snapshot patcher and
-  CLI cannot compile against or open the collection store. Reparse, deletion,
-  ignore, missing cleanup and folder removal cannot alter collection data.
-- **Collection backup cadence.** Launch and every 120 seconds call
-  `backupIfChanged()`: one read-only sequence check when unchanged, one verified
-  `VACUUM INTO` backup when events changed. Backups are not pruned.
-- **Nested folders.** The sidebar mirrors indexed directories with native
-  List/OutlineGroup rows, path-prefix selection, family counts, and watched
-  icons.
-- **Add Fonts.** Picker and Finder drop add individual files; files inside an
-  indexed folder join it, outside files get a parent-directory root.
-- **Folder exclusions.** Ignore This Folder and Settings → Ignored Folders share
-  one list: resolved paths, add/remove, warnings before an overlapping add,
-  deactivation, row deletion, and skipped full/delta scans. The list persists as
-  `excluded_path` rows in the library database. FontBase cache suggestions come
-  from a manager-agnostic detector protocol.
-- **Nested roots.** Deepest indexed root owns each file; adding a nested root
-  adopts rows, parent scans skip deeper subtrees, and removal re-parents rows to
-  the deepest remaining ancestor.
-- **Missing cleanup.** Remove Missing Entries in Warnings deletes stale rows
-  after confirmation. Collection entries are in the separate user-data store
-  and are unaffected. No file on disk is touched.
-- **Warnings.** Live duplicate PostScript names and missing files, grouped in
-  collapsible disclosure sections, with right-click copy and reveal/copy-path.
-  Duplicate names are informational; activation is still allowed.
-- **Per-file availability.** Same-style static alternate copies stay disabled
-  and name the preferred file. Different styles that share a PostScript name
-  remain activatable; an installed font with the same name is marked orange.
-  A variable-file alternate is activatable: it deactivates the family's active
-  faces first and replaces the static styles with its named instances. Missing
-  and installed files are distinct states.
-- **No font fallback.** Previews draw primary runs normally and render fallback
-  runs as the primary font's `.notdef`; script samples are selected from the
-  drawn face's complete coverage, never a family-wide union.
-- **System font visibility.** Show system fonts defaults on; the Filters toggle
-  hides families whose faces all live under `/System/Library/Fonts`.
-- **System name display.** Apple's leading dot is stripped for display when the
-  whole family is a system family.
-- **Sorting.** Families sort by displayed name, so stripped system names sit
-  alphabetically instead of at the top.
-- **Preview presets.** Alphabet, AaBbCcDdEeFf, pangram and numbers; selectable
-  without changing size.
-- **Preview layout.** List rows wrap to two or four lines with ink-based line
-  spacing and grow with the size slider and the longest script sample in the
-  visible set; grid tiles stay single-line, honor the size, and truncate. Size
-  slider lives in the status bar (12-108 pt) so it keeps the accent tint. The
-  42 pt default sits at the visual midpoint: `PreviewSizeScale` maps 12-42 to the
-  lower half and 42-108 to the upper half, so a linear slider never reads as if
-  the default were the low end.
-- **Appearance setting.** System default, Light and Dark, persisted as
-  `urfonts.appearance` and applied through `NSApp.appearance`.
-- **Missing glyphs.** Preview rendering replaces CoreText fallback runs with the
-  primary font's `.notdef`. The CoreText glyph test covers missing-character
-  mapping; the headless render covers the drawn result.
-- **OpenType feature display.** GSUB/GPOS feature tags read per face off the
-  main actor and listed on the font page with readable names; stylistic sets and
-  character variants numbered.
-- **Google Fonts provider.** Runtime catalog from the public metadata endpoint,
-  TTF files from the official `google/fonts` repository, license copied, cache
-  under Application Support, downloads indexed as a hidden managed folder.
-  Hosts use the library list/grid rows, shared search and view picker, inline
-  subset previews from the configured sample, and library activation controls
-  with download progress. The family sheet lists every style with its own
-  preview; variable families map styles to their owning file. Standard license
-  bodies get a readable label. CLI `google-catalog` and `google-download`.
-- **Contrast-aware separators.** List and grid separators use a neutral gray
-  chosen from the preview background luminance, not the app appearance.
+- **Fixture library.** `FixtureGen` writes valid TTFs with unique metadata for tests and benchmarks.
+- **Headless harness.** Offscreen scenarios exercise production views and assert the process never activates.
+- **CI gate.** `scripts/ci.sh` runs tests, Release build, fixture budgets, headless scenarios and bundle assembly.
+- **Project docs.** Architecture, contributing, changelog, performance and release docs track current behavior.
+- **Bench harness.** `scripts/bench.sh` and `--headless bench` record release measurements in `BENCH.md`.
+- **Index, search and delta gate.** CI enforces cold-index, one-file delta and search latency budgets.
+- **Release templates.** Bug and feature issue forms, a pull request checklist and a versioning policy.
+- **Release DMG.** `scripts/make-dmg.sh` builds and verifies a DMG and optionally signs and notarizes it.
+- **App icon artwork.** UR mark compiled into `Assets.car` and the legacy `.icns` with light, dark and tinted variants.
+- **Help and first run.** ⌘? help window and a one-time welcome sheet cover read-only files, folders and global activation.
+- **About panel.** Studio byline, version, build number, copyright and repository link; local builds show a development stamp.
+- **Style dedupe.** Families count unique styles, prefer one file per style and mark alternates; placeholder-only names are ignored.
+- **Scoped reload.** Toolbar reload scans the selected folder or subfolder and skips snapshot rebuilds on unchanged scans.
+- **Repo hygiene.** CI rejects fonts, databases, signing material and generated icons in the tree.
+- **Real-window perf capture.** Scripts record launch, list/grid commits and RSS; protocol and results live in `docs/PERF.md` and `BENCH.md`.
+- **In-app help.** The ⌘? Help window covers the library, activation, previews, warnings, Google Fonts and known limits.
+- **List container.** Fixed-height SwiftUI lazy stack selected over `NSTableView` by the list spike.
+- **Core skeleton.** SwiftPM package, GRDB schema with WAL and canonical default database path.
+- **Font parser.** Reads `head`, `hhea`, `OS/2`, `name`, `fvar`, TTC/OTC collections and normalized metrics; damaged data throws safely.
+- **Scanner.** One stat per item, stamp-map delta detection, bounded parallel parsing, missing-file status and one transaction per scan.
+- **Catalog and CLI.** Immutable family/face snapshot with in-memory search and CLI index, search, stats and coverage commands.
+- **Browser shell.** Sidebar scopes, toolbar search, list/grid toggle and filters.
+- **Rows and previews.** Uniform family rows and fixed tiles draw one `CTLine` per row in `Canvas` with a bounded `FontLoader` LRU and VF badge.
+- **Preview face identity.** Faces resolve by PostScript name, avoiding wrong named-instance previews in variable fonts and collections.
+- **Preview settings.** Sample text, size, text color and background color apply live to rows and tiles.
+- **Browser snapshot.** `--headless browser` renders the real window offscreen, asserts no activation and writes a PNG.
+- **App bundle.** `scripts/build-app.sh` assembles and ad-hoc signs `build/UrFonts.app`.
+- **Sidebar selection.** All Fonts and folders use a selection enum so every row selects and highlights.
+- **Footer layout.** Detail content and status bar stay pinned; no-results states keep the footer in place.
+- **Preview sizing.** Point sizes derive from one cached `CTFont` per face without reopening files or blanking previews.
+- **Grid fitting.** Tiles honor sample size, shrink only for tile height and truncate with ASCII periods; list rows wrap and truncate.
+- **Folder management.** Remove Folder, folder listing/removal commands and split-folder subfolder adoption preserve parsed rows.
+- **Activation engine.** Actor registers, unregisters and reconciles through CoreText with read-back confirmation and one journal row per confirmed face.
+- **Activation safety.** Installed fonts stay locked, duplicate library names activate together, installed owners warn, and reparse preserves the journal.
+- **Activation UI.** Rows and tiles show none, partial, all and installed states; clicking toggles the family.
+- **Watcher.** FSEvents flags and IDs drive file deltas, subtree scans and full resets; focus-gated sweeps and `sync_cursor` replay close relaunch gaps.
+- **Focus-gated scanning.** Automatic scans pause when inactive or locked; cloud roots full-scan only after focus and in-flight scans cancel on focus loss.
+- **Delta snapshot patch.** Small deltas rebuild only affected families; large batches, fallback names and collisions rebuild fully.
+- **CLI inspection.** `urfonts-cli inspect` reports stored SFNT faces, not every CoreText named instance.
+- **Scan serialization and safe errors.** One shared `LibraryScanner` serializes work, existing file rows are reused and raw errors stay out of alerts.
+- **Cloud placeholders and errors.** Online-only placeholders are skipped or marked unavailable; timeouts map to retryable cloud messages.
+- **Watched folders in the UI.** Add Folder offers Watch or One-time Scan with sidebar status and Watch/Stop Watching actions.
+- **Canonical paths.** Scanner and watcher share `realpath`, and delta scans touch only changed paths.
+- **Font page.** Sheet with large preview, style activation, variable axes, info, reveal/copy actions, style and file counts.
+- **Variable preview.** Axis sliders rebuild the `CTFont` with a variation descriptor and update live.
+- **Glyph map.** Character grid from `CTFontCopyCharacterSet` with code-point search and copy actions.
+- **Naming fallback.** Punctuation-only names fall back to file stem, full name and PostScript name at snapshot build.
+- **Saved samples.** Named preview samples store text, size and colors; select, update and save-as-sample workflows persist.
+- **Scroll performance.** Scroll bookkeeping avoids per-tick SwiftUI invalidation; search scans UTF-8 bytes and filtered rows are cached.
+- **Facet filters.** Static/variable, italic, bold and script filters combine with text search in tested value logic.
+- **Coverage index.** Batched `cmap` coverage scan produces script masks and ranges and can be run from CLI or the filter popover.
+- **Character filter.** Contains-characters filtering uses loaded coverage ranges and combines with other facets.
+- **Collections.** Append-only separate user-data store supports create, rename, delete, family membership, filtering and bulk activation.
+- **Collection isolation.** Scanner, watcher, snapshot patcher and CLI cannot compile against or alter collection data.
+- **Collection backup cadence.** Launch and periodic checks create a verified backup only when the event log changed.
+- **Nested folders.** Sidebar mirrors indexed directories with path-prefix selection, counts and watched icons.
+- **Add Fonts.** Picker and Finder drop add files inside or outside indexed folders.
+- **Folder exclusions.** Ignored folders share one list with suggestions, confirmation, row deletion and scan skipping.
+- **Nested roots.** Deepest indexed root owns each file; adoption and removal re-parent files correctly.
+- **Missing cleanup.** Warnings Remove Missing Entries deletes only stale library rows and never touches files or collection data.
+- **Warnings.** Duplicate PostScript names and missing files appear in collapsible groups with copy and reveal actions.
+- **Per-file availability.** Preferred files and alternates, shared PostScript names, variable alternates, missing and installed states are represented distinctly.
+- **No font fallback.** Fallback runs render as `.notdef`; script samples come from the drawn face's full coverage.
+- **System font visibility.** Show system fonts defaults on and the Filters toggle hides all-system families.
+- **System name display.** Leading dots are stripped for display only when the whole family is a system family.
+- **Sorting.** Families sort by displayed name so stripped system names sort in place.
+- **Preview presets.** Alphabet, pangram, glyph set and numeral presets change sample text without changing size.
+- **Preview layout.** List rows wrap with ink-based spacing; grid tiles stay single-line; the 12–108 pt size slider keeps the accent tint.
+- **Appearance setting.** System, Light and Dark persisted as `urfonts.appearance` and applied through `NSApp.appearance`.
+- **Missing glyphs.** Preview rendering replaces CoreText fallback runs with the primary font's `.notdef`.
+- **OpenType feature display.** GSUB/GPOS tags are read off the main actor and shown with readable numbered names.
+- **Google Fonts provider.** Host rows share search, layout and activation controls; styles download and activate with licenses and CSS subset previews.
+- **Contrast-aware separators.** List and grid separators choose neutral gray from preview background luminance.
 - **Color swap.** One button swaps preview text and background colors.
-- **Consistent counts.** Sidebar rows, folder tree nodes and collections count
-  fonts (faces), matching All Fonts; file counts moved to the tooltip.
-- **Export/Import Settings.** Versioned JSON (`urfonts-settings.json`) with
-  folders, collections (fonts by PostScript name), samples and preview settings;
-  designed for a user's dotfiles repo.
-- **Broken-name fallback.** Names with no letter or digit, including `.` plus
-  control characters, fall back to filename, full name, then PostScript name.
-- **Glyph sections.** The map has a Unicode section picker, search and SVG copy
-  alongside character and code-point copy.
-- **Script-aware previews.** CJK, Hangul, Kana, Arabic, Hebrew, Devanagari and
-  Thai faces preview in their own script once coverage is indexed. The sample
-  follows the face being drawn, so a mixed-coverage family uses each face's own
-  sample and never borrows a sibling's script. Latin and Latin-plus-Greek/Cyrillic
-  keep the user sample.
+- **Consistent counts.** Sidebar rows, folder nodes and collections count fonts (faces); file counts live in tooltips.
+- **Export/import settings.** Versioned JSON carries folders, collections by PostScript name, samples, preview settings and ignored paths.
+- **Broken-name fallback.** Names without letters or digits fall back to filename, full name, then PostScript name.
+- **Glyph sections.** Glyph map includes Unicode section picker, search and SVG copy alongside character and code-point copy.
+- **Script-aware previews.** Covered scripts preview with their own samples per drawn face, never a sibling's script or family-wide union.

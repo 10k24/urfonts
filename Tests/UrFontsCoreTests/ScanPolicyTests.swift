@@ -27,7 +27,7 @@ struct ScanPolicyTests {
     @Test("cloud roots wait six hours")
     func cloudInterval() {
         let policy = ScanPolicy(localInterval: 30 * 60, cloudInterval: 6 * 60 * 60)
-        let path = NSHomeDirectory() + "/Library/CloudStorage/Dropbox/fonts"
+        let path = NSHomeDirectory() + "/Library/CloudStorage/ExampleProvider/fonts"
         #expect(!policy.isDue(
             path: path,
             kind: .watched,
@@ -76,9 +76,9 @@ struct LibraryPathTests {
     @Test("file provider roots are recognized")
     func cloudProviders() {
         let home = NSHomeDirectory()
-        #expect(LibraryPath.isCloudProvider(home + "/Library/CloudStorage/Dropbox/fonts"))
+        #expect(LibraryPath.isCloudProvider(home + "/Library/CloudStorage/ExampleProvider/fonts"))
         #expect(LibraryPath.isCloudProvider(home + "/Library/Mobile Documents/com~apple~CloudDocs/fonts"))
-        #expect(LibraryPath.isCloudProvider("/Library/CloudStorage/GoogleDrive/fonts"))
+        #expect(LibraryPath.isCloudProvider("/Library/CloudStorage/ExampleDrive/fonts"))
         #expect(!LibraryPath.isCloudProvider(home + "/Library/Fonts"))
         #expect(!LibraryPath.isCloudProvider("/System/Library/Fonts"))
     }

@@ -35,41 +35,41 @@ struct SearchTests {
 
     private let searchableSpecs: [MinimalFontSpec] = [
         MinimalFontSpec(
-            family: "ITC New Baskerville",
+            family: "Acme Type Serif",
             style: "Regular",
-            postscriptName: "ITCNewBaskerville-Regular",
+            postscriptName: "AcmeTypeSerif-Regular",
             weightClass: 400,
             isItalic: false,
             isBold: false
         ),
         MinimalFontSpec(
-            family: "ITC New Baskerville",
+            family: "Acme Type Serif",
             style: "Bold Italic",
-            postscriptName: "ITCNewBaskerville-BoldItalic",
+            postscriptName: "AcmeTypeSerif-BoldItalic",
             weightClass: 700,
             isItalic: true,
             isBold: true
         ),
         MinimalFontSpec(
-            family: "Referential Mono 0.96",
+            family: "Example Mono 0.96",
             style: "Regular",
-            postscriptName: "ReferentialMono096-Regular",
+            postscriptName: "ExampleMono096-Regular",
             weightClass: 400,
             isItalic: false,
             isBold: false
         ),
         MinimalFontSpec(
-            family: "Clash Display",
+            family: "Demo Display",
             style: "Regular",
-            postscriptName: "ClashDisplay-Regular",
+            postscriptName: "DemoDisplay-Regular",
             weightClass: 400,
             isItalic: false,
             isBold: false
         ),
         MinimalFontSpec(
-            family: "Café Grotesk",
+            family: "Café Specimen",
             style: "Regular",
-            postscriptName: "CafeGrotesk-Regular",
+            postscriptName: "CafeSpecimen-Regular",
             weightClass: 400,
             isItalic: false,
             isBold: false
@@ -92,18 +92,18 @@ struct SearchTests {
     @Test("all word orders return identical results")
     func wordOrder() async throws {
         let snapshot = try await snapshot(for: searchableSpecs)
-        let expected = ["ITC New Baskerville"]
+        let expected = ["Acme Type Serif"]
 
         for query in [
-            "itc new baskerville",
-            "ITC NEW BASKERVILLE",
-            "Baskerville New ITC",
-            "bAsKeRvIlLe nEw ItC",
+            "acme type serif",
+            "ACME TYPE SERIF",
+            "Serif Type Acme",
+            "sErIf tYpE aCmE",
         ] {
             #expect(snapshot.families(matching: query).map(\.name) == expected)
         }
 
-        for order in permutations(["itc", "new", "baskerville"]) {
+        for order in permutations(["acme", "type", "serif"]) {
             let query = order.joined(separator: " ")
             #expect(snapshot.families(matching: query).map(\.name) == expected)
             #expect(
@@ -117,45 +117,45 @@ struct SearchTests {
     func partialTokens() async throws {
         let snapshot = try await snapshot(for: searchableSpecs)
 
-        #expect(snapshot.families(matching: "bask new itc").map(\.name)
-            == ["ITC New Baskerville"])
-        #expect(snapshot.families(matching: "BaSk NeW iTc").map(\.name)
-            == ["ITC New Baskerville"])
-        #expect(snapshot.families(matching: "skerv new itc").map(\.name)
-            == ["ITC New Baskerville"])
-        #expect(snapshot.families(matching: "erville new itc").map(\.name)
-            == ["ITC New Baskerville"])
-        #expect(snapshot.families(matching: "baskerville bold").map(\.name)
-            == ["ITC New Baskerville"])
-        #expect(snapshot.families(matching: "bold baskerville").map(\.name)
-            == ["ITC New Baskerville"])
-        #expect(snapshot.families(matching: "ITCNewBaskerville-Bold").map(\.name)
-            == ["ITC New Baskerville"])
-        #expect(snapshot.families(matching: "itcnewbaskerville-bold").map(\.name)
-            == ["ITC New Baskerville"])
-        #expect(snapshot.families(matching: "newbask boldital").map(\.name)
-            == ["ITC New Baskerville"])
-        #expect(snapshot.families(matching: "refer 0.96").map(\.name)
-            == ["Referential Mono 0.96"])
-        #expect(snapshot.families(matching: "0.9 ReFeR").map(\.name)
-            == ["Referential Mono 0.96"])
-        #expect(snapshot.families(matching: "referential 96").map(\.name)
-            == ["Referential Mono 0.96"])
-        #expect(snapshot.families(matching: "REFERENTIAL MONO 0.96").map(\.name)
-            == ["Referential Mono 0.96"])
+        #expect(snapshot.families(matching: "acme typ serif").map(\.name)
+            == ["Acme Type Serif"])
+        #expect(snapshot.families(matching: "AcMe TyPe SeRiF").map(\.name)
+            == ["Acme Type Serif"])
+        #expect(snapshot.families(matching: "cme typ serif").map(\.name)
+            == ["Acme Type Serif"])
+        #expect(snapshot.families(matching: "me typ serif").map(\.name)
+            == ["Acme Type Serif"])
+        #expect(snapshot.families(matching: "serif bold").map(\.name)
+            == ["Acme Type Serif"])
+        #expect(snapshot.families(matching: "bold serif").map(\.name)
+            == ["Acme Type Serif"])
+        #expect(snapshot.families(matching: "AcmeTypeSerif-Bold").map(\.name)
+            == ["Acme Type Serif"])
+        #expect(snapshot.families(matching: "acmetypeserif-bold").map(\.name)
+            == ["Acme Type Serif"])
+        #expect(snapshot.families(matching: "typeserif boldital").map(\.name)
+            == ["Acme Type Serif"])
+        #expect(snapshot.families(matching: "exam 0.96").map(\.name)
+            == ["Example Mono 0.96"])
+        #expect(snapshot.families(matching: "0.9 ExAm").map(\.name)
+            == ["Example Mono 0.96"])
+        #expect(snapshot.families(matching: "example 96").map(\.name)
+            == ["Example Mono 0.96"])
+        #expect(snapshot.families(matching: "EXAMPLE MONO 0.96").map(\.name)
+            == ["Example Mono 0.96"])
         #expect(snapshot.families(matching: "0.").map(\.name)
-            == ["Referential Mono 0.96"])
-        #expect(snapshot.families(matching: "clash disp").map(\.name)
-            == ["Clash Display"])
-        #expect(snapshot.families(matching: "CAFÉ gro").map(\.name)
-            == ["Café Grotesk"])
-        #expect(snapshot.families(matching: "cAFé GRO").map(\.name)
-            == ["Café Grotesk"])
+            == ["Example Mono 0.96"])
+        #expect(snapshot.families(matching: "demo disp").map(\.name)
+            == ["Demo Display"])
+        #expect(snapshot.families(matching: "CAFÉ spec").map(\.name)
+            == ["Café Specimen"])
+        #expect(snapshot.families(matching: "cAFé SPEC").map(\.name)
+            == ["Café Specimen"])
         #expect(Set(snapshot.families(matching: "egul").map(\.name))
-            == Set(["Café Grotesk", "Clash Display", "ITC New Baskerville",
-                    "Referential Mono 0.96"]))
-        #expect(snapshot.families(matching: "itc refer").isEmpty)
-        #expect(snapshot.families(matching: "ervillebask").isEmpty)
+            == Set(["Acme Type Serif", "Café Specimen", "Demo Display",
+                    "Example Mono 0.96"]))
+        #expect(snapshot.families(matching: "acme exam").isEmpty)
+        #expect(snapshot.families(matching: "cmespec").isEmpty)
     }
 
     @Test("partial numeric tokens are order independent")
@@ -187,23 +187,23 @@ struct SearchTests {
     @Test("whitespace, duplicates, punctuation and non-matches")
     func normalization() async throws {
         let snapshot = try await snapshot(for: searchableSpecs)
-        let expected = ["ITC New Baskerville"]
+        let expected = ["Acme Type Serif"]
 
-        #expect(snapshot.families(matching: "  ITC   itc   New\nBaskerville\t")
+        #expect(snapshot.families(matching: "  Acme   acme   Type\nSerif\t")
             .map(\.name) == expected)
-        #expect(snapshot.families(matching: "ITC\u{00A0}New\r\nBaskerville")
+        #expect(snapshot.families(matching: "Acme\u{00A0}Type\r\nSerif")
             .map(\.name) == expected)
-        #expect(snapshot.families(matching: "BASKERVILLE itc new baskerville")
+        #expect(snapshot.families(matching: "SERIF type acme serif")
             .map(\.name) == expected)
-        #expect(snapshot.families(matching: "itcnewbaskerville-regular").map(\.name)
+        #expect(snapshot.families(matching: "acmetypeserif-regular").map(\.name)
             == expected)
-        #expect(snapshot.families(matching: "itcnew baskerville-regular").map(\.name)
+        #expect(snapshot.families(matching: "acmetype serif-regular").map(\.name)
             == expected)
         #expect(snapshot.families(matching: "").count == 4)
         #expect(snapshot.families(matching: "   \t\n ").count == 4)
-        #expect(snapshot.families(matching: "baskerville missing").isEmpty)
+        #expect(snapshot.families(matching: "serif missing").isEmpty)
         #expect(snapshot.families(matching: "erutxif").isEmpty)
-        #expect(snapshot.families(matching: "itc new baskerville refer").isEmpty)
+        #expect(snapshot.families(matching: "acme type serif exam").isEmpty)
     }
 
     @Test("sort order and limit stay stable across word order")
@@ -227,9 +227,9 @@ struct SearchTests {
         var filter = CatalogFilter()
         filter.requiresItalic = true
 
-        let first = snapshot.families(matching: "itc bold", filter: filter).map(\.name)
-        let second = snapshot.families(matching: "bold itc", filter: filter).map(\.name)
-        #expect(first == ["ITC New Baskerville"])
+        let first = snapshot.families(matching: "acme bold", filter: filter).map(\.name)
+        let second = snapshot.families(matching: "bold acme", filter: filter).map(\.name)
+        #expect(first == ["Acme Type Serif"])
         #expect(first == second)
     }
 }

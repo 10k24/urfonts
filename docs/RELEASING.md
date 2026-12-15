@@ -1,8 +1,17 @@
 # Releasing
 
-Ur Fonts is distributed directly as a notarized app, outside the Mac App Store.
-This checklist covers a signed release. Development builds only need
+Ur Fonts can be published as a source-only pre-release or distributed directly
+as a notarized app outside the Mac App Store. Development builds only need
 `scripts/build-app.sh`.
+
+## Source-only pre-release
+
+1. Run `./scripts/ci.sh` and `./scripts/test.sh`.
+2. Set the version in `macos/Info.plist` and update the status in `README.md`.
+3. Keep `CHANGELOG.md` under `Unreleased` or add the matching release heading
+   when tagging.
+4. Confirm `LICENSE`, `NOTICE` and dependency notices are current.
+5. Tag the version and publish pre-release notes on GitHub. No DMG is built.
 
 ## Before tagging
 
@@ -15,12 +24,11 @@ This checklist covers a signed release. Development builds only need
    timestamp automatically.
 5. Move `CHANGELOG.md` entries from `Unreleased` to a version heading with the
    release date.
-6. Confirm `LICENSE` and `NOTICE` are current.
+6. Confirm `LICENSE`, `NOTICE` and dependency notices (GRDB today) are current.
 
 ## Versioning
 
-- Tags are `vMAJOR.MINOR.PATCH`.
-- `CFBundleShortVersionString` matches the tag without the `v`.
+- Tags are prefixed with `v` and match `CFBundleShortVersionString`.
 - `CFBundleVersion` increases for every uploaded build.
 - The settings JSON schema version in `LibraryConfiguration` is independent of
   the app version.
@@ -66,7 +74,7 @@ Google Fonts download, and confirm the library loads from a fresh database.
 ## Publish
 
 1. Tag the release and push the tag.
-2. Attach the DMG to the GitHub release.
+2. Attach the DMG to the GitHub release when distributing a binary.
 3. Publish the changelog entry.
 4. Update the Homebrew cask when one exists.
 

@@ -102,7 +102,7 @@ struct LibraryTests {
             isBold: false
         )
         try MinimalFont.data(for: spec)
-            .write(to: root.appendingPathComponent("ABCWhyte-Variable.ttf"))
+            .write(to: root.appendingPathComponent("FallbackName-Variable.ttf"))
 
         let database = try LibraryDatabase(inMemory: true)
         _ = try await LibraryScanner(database: database).scan(folder: root)
@@ -111,11 +111,11 @@ struct LibraryTests {
         #expect(raw.families.first?.name == ".")
         #expect(CatalogSnapshot.isUselessName("."))
         #expect(CatalogSnapshot.isUselessName(".\u{7F}"))
-        #expect(!CatalogSnapshot.isUselessName("TWK Everett"))
+        #expect(!CatalogSnapshot.isUselessName("Display Sans"))
 
         let fallback = try database.snapshot(fallbackFileNames: true)
         let family = try #require(fallback.families.first)
-        #expect(family.name == "ABCWhyte-Variable")
+        #expect(family.name == "FallbackName-Variable")
         #expect(fallback.faces.first?.style == "Regular")
     }
 
@@ -241,15 +241,15 @@ struct LibraryTests {
         defer { try? FileManager.default.removeItem(at: root) }
 
         let spec = MinimalFontSpec(
-            family: "Referential Test",
+            family: "Duplicate Test",
             style: "Regular",
-            postscriptName: "ReferentialTest-Regular",
+            postscriptName: "DuplicateTest-Regular",
             weightClass: 400,
             isItalic: false,
             isBold: false
         )
-        let first = root.appendingPathComponent("ReferentialTest-A.otf")
-        let second = root.appendingPathComponent("ReferentialTest-B.otf")
+        let first = root.appendingPathComponent("DuplicateTest-A.otf")
+        let second = root.appendingPathComponent("DuplicateTest-B.otf")
         try MinimalFont.data(for: spec).write(to: first)
         try MinimalFont.data(for: spec).write(to: second)
 

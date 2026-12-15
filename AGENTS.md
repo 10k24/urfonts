@@ -103,9 +103,9 @@ These are the facts the design rests on. Verify before changing any of them.
   file; the static alternate is disabled, never silently activated alongside the
   preferred file.
 - Name tables that contain only placeholder identity (`false`, `none`, `null`,
-  `undefined`, `untitled`, `nil`) are not faces. Fontshare WEB exports are the
-  known case; filter them when building the snapshot so they cannot create a
-  fake family or duplicate style groups.
+  `undefined`, `untitled`, `nil`) are not faces. Some WEB exports are the known
+  case; filter them when building the snapshot so they cannot create a fake
+  family or duplicate style groups.
 - The representative face is file-driven only: preferred style file, readable,
   upright, weight closest to 400, then path. It never consults activation state
   or sidebar selection, so activating a family cannot change its preview. Never
@@ -287,7 +287,7 @@ These are the facts the design rests on. Verify before changing any of them.
   diacritic-folded key; search folds only lowercase because it runs on every
   style and PostScript name.
 - Facet filtering is a value type (`CatalogFilter`) evaluated by the snapshot, so
-  it is testable without the app. Language and character facets wait for cmap
+  it is testable without the app. Language and character facets require cmap
   coverage; do not fake them from font names.
 - `visibleFamilies` is a stored array rebuilt only when query, filter, selection
   or the catalog changes. Never filter inside a view body: a fresh array per
@@ -423,7 +423,7 @@ These are the facts the design rests on. Verify before changing any of them.
   `script_mask` remains the any-coverage filter; missing faces contribute to
   neither mask. This prevents CoreText fallback from selecting an Arabic sample
   the font only partly covers.
-- Cloud file providers are not ordinary folders. An online-only Dropbox root
+- Cloud file providers are not ordinary folders. An online-only provider root
   stalled indefinitely because reading a placeholder blocks on the provider.
   Before opening a font, check File Provider dataless metadata and iCloud
   download status. Skip placeholders with a `skippedCloud` scan count and never
@@ -630,14 +630,15 @@ Sources/UrFonts              SwiftUI app, MainActor by default
                              (Info, Windows planned)
 Sources/UrFontsUserData      append-only collection events, backups
                              (not linked into urfonts-cli)
-Sources/UrFontsCLI           index, search, folders, activation, headless
+Sources/UrFontsCLI           index, search, folders, activation diagnostics
 BENCH.md                     Release measurements, method and raw numbers
 Tests/UrFontsCoreTests       parser, scanner, catalog, activation with fakes
 Tests/UrFontsSnapshotTests   planned: ImageRenderer golden images
 macos/                       Info.plist
 Resources/                   planned: character sets, language data
 scripts/                     build-icons.sh, build-app.sh, make-dmg.sh, ci.sh,
-                             test.sh, bench.sh, perf-window.sh, register-spike.sh
+                             test.sh, bench.sh, perf-launch.sh, perf-scroll.sh,
+                             perf-window.sh, register-spike.sh
 design/icon/                 Icon Composer source plus legacy 1024 PNG
 tools/                       fixture generator
 docs/                        ARCHITECTURE.md, PERF.md, RELEASING.md
@@ -657,16 +658,16 @@ Rules:
 
 ## Data model
 
-Target model. Only `folder`, `file`, `face` and `activation` exist today, and
-their columns are narrower than this sketch. Add a migration before relying on a
-field listed here that the store does not have.
+Target library model. Current library tables are `folder`, `file`, `face`,
+`activation`, `excluded_path`, `sample` and `sync_cursor`; columns are narrower
+than this sketch. Collections live in a separate `collections.sqlite3` database
+owned by `UrFontsUserData`; its append-only table is `collection_events`. Add a
+migration before relying on a field listed here that a store does not have.
 
 ```
 folder(id, path, kind static|watched, added_at, last_scan_at, last_event_id, available)
 excluded_path(path, added_at)
 sync_cursor(scope, event_id, updated_at)
-collection_events(seq, event_id, kind, collection_id, name, sort, face_key,
-                  postscript_name, family_name, style_name, source, created_at)
 file(id, folder_id, path, volume_id, inode, size, mtime_ns, parse_version,
      face_count, status ok|missing|damaged, first_seen, last_seen)
 face(id, file_id, face_index, postscript_name, family_name, style_name, full_name,
@@ -682,6 +683,13 @@ sample(id, name, text, fg_color, bg_color, size, weight, line_height,
        alignment, script, sort)
 license(face_id, kind, seats, expires, vendor, notes)
 activation(face_id, scope, activated_at, source manual|temporary|document)
+```
+
+User-data table:
+
+```
+collection_events(seq, event_id, kind, collection_id, name, sort, face_key,
+                  postscript_name, family_name, style_name, source, created_at)
 ```
 
 Paths are mutable identifiers, never primary keys. User data is keyed by UUID so
