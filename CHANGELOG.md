@@ -14,6 +14,8 @@ Current pre-release: **0.2**. Source-only; not released.
 - Collections now live in `collections.sqlite3`, an append-only event log owned
   by the `UrFontsUserData` target. The store has no foreign keys to the font
   index, records automatic backups, and is not linked into the scanner or CLI.
+  Backups are checked on launch and every 120 seconds through a read-only
+  sequence check, then created only when the event log changed.
 - Automated real-window performance capture: `scripts/perf-launch.sh` for the
   three-run launch median and `scripts/perf-scroll.sh` for list/grid commits,
   RSS sampling and signpost timing.

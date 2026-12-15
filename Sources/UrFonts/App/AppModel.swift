@@ -364,6 +364,7 @@ final class AppModel {
     @ObservationIgnored private var debounceTask: Task<Void, Never>?
     @ObservationIgnored private var sweepTask: Task<Void, Never>?
     @ObservationIgnored private var automaticTask: Task<Void, Never>?
+    @ObservationIgnored private var collectionBackupTask: Task<Void, Never>?
     @ObservationIgnored private var focusObservers: [NSObjectProtocol] = []
     @ObservationIgnored private var isForeground = false
     @ObservationIgnored private var isSessionActive = true
@@ -419,6 +420,7 @@ final class AppModel {
             self.database = database
             let store = try openCollectionStore(libraryURL: databaseURL)
             collectionStore = store
+            startCollectionBackupTimer()
             scanner = LibraryScanner(database: database)
             activationEngine = ActivationEngine(database: database)
             coverageIndexer = CoverageIndexer(database: database)
@@ -504,11 +506,27 @@ final class AppModel {
             try database.dropLegacyCollectionTables()
         }
         do {
-            try store.backup()
+            try store.backupIfChanged()
         } catch {
             report(error, context: "collection backup")
         }
         return store
+    }
+
+    private func startCollectionBackupTimer() {
+        guard !CommandLine.arguments.contains("--headless") else { return }
+        collectionBackupTask?.cancel()
+        collectionBackupTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: CollectionStore.automaticBackupInterval)
+                guard !Task.isCancelled, let self else { return }
+                do {
+                    try self.collectionStore?.backupIfChanged()
+                } catch {
+                    self.report(error, context: "collection backup")
+                }
+            }
+        }
     }
 
     func reload(changedFileIDs: Set<String> = []) async {

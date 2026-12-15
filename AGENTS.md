@@ -300,6 +300,9 @@ These are the facts the design rests on. Verify before changing any of them.
   listed alphabetically (`localizedStandardCompare`, creation time as the
   tie-break): the sidebar has no drag reordering, so name order is the contract.
   The collection menu activates or deactivates all stored faces in bulk.
+  `CollectionStore.backupIfChanged()` runs on launch and every 120 seconds: a
+  read-only `MAX(seq)` no-op unless events changed, then one verified backup in
+  `Backups`. Migrations back up first. Backups are kept.
 - Active is a selection scope over the activation journal, not a folder. It
   lists families with any active face and counts active faces; changing the
   journal invalidates the visible cache. Installed system fonts never appear.

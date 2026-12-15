@@ -42,6 +42,7 @@ public struct CollectionState: Sendable, Equatable {
 public enum CollectionStoreError: Error, Equatable {
     case unsupportedSchema(Int)
     case legacyMigrationMismatch
+    case backupVerificationFailed
 }
 
 /// Authoritative storage for user-owned collection data.
@@ -51,10 +52,16 @@ public enum CollectionStoreError: Error, Equatable {
 /// tables. Every mutation is an append; the read model is folded on demand.
 public final class CollectionStore: @unchecked Sendable {
     public static let databaseName = "collections.sqlite3"
+    /// Backup cadence. Each tick is a read-only sequence check unless events
+    /// changed since the last verified backup.
+    public static let automaticBackupInterval: Duration = .seconds(120)
 
     private let queue: DatabaseQueue
     private let path: URL?
     private let schemaVersion: Int32 = 1
+    private let backupStateLock = NSLock()
+    private var lastBackedUpSequence: Int?
+    private var lastBackupURL: URL?
 
     public init(path: URL) throws {
         self.path = path
@@ -171,6 +178,101 @@ public final class CollectionStore: @unchecked Sendable {
         guard integrity == "ok" else {
             throw CollectionStoreError.legacyMigrationMismatch
         }
+        return destination
+    }
+
+    private func maxSequence() throws -> Int {
+        try queue.read { db in
+            try Int.fetchOne(
+                db,
+                sql: "SELECT COALESCE(MAX(seq), 0) FROM collection_events"
+            ) ?? 0
+        }
+    }
+
+    private func backupSequence(at url: URL) throws -> Int? {
+        var configuration = Configuration()
+        configuration.readonly = true
+        let check = try DatabaseQueue(path: url.path, configuration: configuration)
+        let integrity = try check.read { db in
+            try String.fetchOne(db, sql: "PRAGMA integrity_check") ?? "unknown"
+        }
+        guard integrity == "ok" else { return nil }
+        return try check.read { db in
+            try Int.fetchOne(
+                db,
+                sql: "SELECT COALESCE(MAX(seq), 0) FROM collection_events"
+            ) ?? 0
+        }
+    }
+
+    private func latestBackup() throws -> (sequence: Int, url: URL)? {
+        guard let path else { return nil }
+        let directory = path.deletingLastPathComponent()
+            .appendingPathComponent("Backups", isDirectory: true)
+        guard let files = try? FileManager.default.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: [.contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return nil
+        }
+        let backups = files
+            .filter {
+                $0.lastPathComponent.hasPrefix("collections-")
+                    && $0.pathExtension == "sqlite3"
+            }
+            .sorted { left, right in
+                let leftDate = (try? left.resourceValues(
+                    forKeys: [.contentModificationDateKey]
+                ))?.contentModificationDate ?? .distantPast
+                let rightDate = (try? right.resourceValues(
+                    forKeys: [.contentModificationDateKey]
+                ))?.contentModificationDate ?? .distantPast
+                return leftDate > rightDate
+            }
+        for url in backups {
+            if let sequence = try? backupSequence(at: url) {
+                return (sequence, url)
+            }
+        }
+        return nil
+    }
+
+    /// Creates a backup only when events were appended since the last verified
+    /// backup. With no deltas this is one read-only `MAX(seq)` query.
+    @discardableResult
+    public func backupIfChanged() throws -> URL? {
+        guard path != nil else { return nil }
+        backupStateLock.lock()
+        defer { backupStateLock.unlock() }
+
+        let current = try maxSequence()
+        guard current > 0 else { return nil }
+
+        if let last = lastBackedUpSequence,
+           last == current,
+           let lastURL = lastBackupURL,
+           FileManager.default.fileExists(atPath: lastURL.path) {
+            return nil
+        }
+
+        if lastBackedUpSequence == nil,
+           let latest = try latestBackup(),
+           latest.sequence == current {
+            lastBackedUpSequence = current
+            lastBackupURL = latest.url
+            return nil
+        }
+
+        let destination = try backup()
+        guard let destination else { return nil }
+        let verified = try backupSequence(at: destination)
+        guard verified == current else {
+            throw CollectionStoreError.backupVerificationFailed
+        }
+        lastBackedUpSequence = current
+        lastBackupURL = destination
         return destination
     }
 

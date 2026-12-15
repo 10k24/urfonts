@@ -568,6 +568,9 @@ features are listed too, so the gap is explicit rather than implied.
 - **Collection isolation.** The library scanner, watcher, snapshot patcher and
   CLI cannot compile against or open the collection store. Reparse, deletion,
   ignore, missing cleanup and folder removal cannot alter collection data.
+- **Collection backup cadence.** Launch and every 120 seconds call
+  `backupIfChanged()`: one read-only sequence check when unchanged, one verified
+  `VACUUM INTO` backup when events changed. Backups are not pruned.
 - **Nested folders.** The sidebar mirrors indexed directories with native
   List/OutlineGroup rows, path-prefix selection, family counts, and watched
   icons.

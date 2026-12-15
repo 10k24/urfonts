@@ -180,6 +180,50 @@ struct CollectionTests {
         #expect(try store.migrateLegacyCollections(from: legacyPath) == false)
     }
 
+    @Test("backup runs only when events change")
+    func backupIfChanged() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("urfonts-backup-noop-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let url = directory.appendingPathComponent("collections.sqlite3")
+        let store = try CollectionStore(path: url)
+        #expect(try store.backupIfChanged() == nil)
+
+        _ = try store.createCollection(name: "First")
+        let first = try #require(try store.backupIfChanged())
+        let backups = directory.appendingPathComponent("Backups")
+        let firstFiles = try FileManager.default.contentsOfDirectory(atPath: backups.path)
+        #expect(firstFiles.count == 1)
+
+        #expect(try store.backupIfChanged() == nil)
+        let unchangedFiles = try FileManager.default.contentsOfDirectory(atPath: backups.path)
+        #expect(unchangedFiles.count == 1)
+
+        _ = try store.createCollection(name: "Second")
+        let second = try #require(try store.backupIfChanged())
+        #expect(second != first)
+        let changedFiles = try FileManager.default.contentsOfDirectory(atPath: backups.path)
+        #expect(changedFiles.count == 2)
+
+        let queue = try DatabaseQueue(
+            path: second.path,
+            configuration: {
+                var configuration = Configuration()
+                configuration.readonly = true
+                return configuration
+            }()
+        )
+        let sequence = try queue.read { db in
+            try Int.fetchOne(db, sql: "SELECT MAX(seq) FROM collection_events")
+        }
+        #expect(sequence == 2)
+
+        let reopened = try CollectionStore(path: url)
+        #expect(try reopened.backupIfChanged() == nil)
+    }
+
     @Test("collection backups open and retain the event log")
     func backup() throws {
         let directory = FileManager.default.temporaryDirectory

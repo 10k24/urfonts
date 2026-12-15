@@ -79,7 +79,8 @@ swift test
   Rebuildable from your font folders.
 - **Collections:** `~/Library/Application Support/Ur Fonts/collections.sqlite3`.
   Append-only user data with no foreign keys to the font index. Automatic
-  backups go in `.../Ur Fonts/Backups`.
+  backups go in `.../Ur Fonts/Backups`; launch and every two minutes check for
+  changes before writing a backup.
 - **App preferences:** `~/Library/Preferences/com.10k24.urfonts.plist`.
   Appearance, system-font visibility, file-name fallback, first-run state and
   the selected saved sample. Inspect with `defaults read com.10k24.urfonts`.

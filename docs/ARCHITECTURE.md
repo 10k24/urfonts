@@ -75,7 +75,8 @@ Core directories:
 - User data: `~/Library/Application Support/Ur Fonts/collections.sqlite3`,
   owned by `UrFontsUserData`. It holds append-only `collection_events` with no
   foreign keys to faces. The library database has no collection tables after
-  the one-time migration.
+  the one-time migration. A launch and two-minute timer check `MAX(seq)` and
+  create a verified backup only when events changed.
 - Existing library tables: `folder`, `file`, `face`, `activation`,
   `excluded_path`, `sample`, `sync_cursor`. The wider schema sketch in
   `AGENTS.md` is a target, not current.
