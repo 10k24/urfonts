@@ -21,6 +21,7 @@ deliberate decision live in `AGENTS.md`; performance budgets live there too.
 | Target | Responsibility |
 |---|---|
 | `UrFontsCore` | Parsing, scanning, watching, catalog, activation, coverage, Google Fonts, preview drawing, configuration. No SwiftUI, no AppKit views. |
+| `UrFontsUserData` | Append-only collection events and backups. Never linked into the scanner or CLI. |
 | `UrFonts` | SwiftUI app, `AppModel`, commands, settings, sidebar, browser, font page, hosts, headless harness. Main-actor by default. |
 | `urfonts-cli` | Indexing, search, folder and activation diagnostics without launching the UI. |
 | `UrFontsFixtures` / `FixtureGen` | Synthetic font fixtures for tests and manual scale checks. Never linked into the app. |
@@ -31,7 +32,7 @@ Core directories:
   GSUB/GPOS feature tags. `STAT` is not implemented.
 - `Scanner` walks folders, tracks file stamps, parses in parallel and produces
   delta sets.
-- `Watch` wraps FSEvents per folder with a fallback sweep.
+- `Watch` wraps FSEvents per folder with a focus-gated fallback sweep.
 - `Catalog` owns the SQLite store, migrations, the immutable snapshot and the
   search index.
 - `Activation` owns the registration engine, the registrar protocol, the
@@ -59,7 +60,9 @@ Core directories:
    by another folder is moved rather than duplicated, and activation rows are
    preserved when a file is re-parsed.
 5. The database builds an immutable `CatalogSnapshot`: families, faces, search
-   blobs, counts and precomputed display fields. `AppModel` derives
+   blobs, counts and precomputed display fields. A delta of up to 200 changed
+   files rebuilds only the affected families and merges them into the previous
+   snapshot; larger deltas do a full build. `AppModel` derives
    `visibleFamilies` only when the query, filter, selection, catalog revision or
    system-font toggle changes.
 6. Views read precomputed values. Rows load one `CTFont` per face through
@@ -68,16 +71,21 @@ Core directories:
 ## Persistence
 
 - Library: `~/Library/Application Support/Ur Fonts/library.sqlite3`, SQLite
-  through GRDB with WAL and ordered migrations.
-- Existing tables: `folder`, `file`, `face`, `activation`, `collection`,
-  `collection_item`, `excluded_path`, `sample`. The wider schema sketch in
+  through GRDB with WAL and ordered migrations. It is a rebuildable index.
+- User data: `~/Library/Application Support/Ur Fonts/collections.sqlite3`,
+  owned by `UrFontsUserData`. It holds append-only `collection_events` with no
+  foreign keys to faces. The library database has no collection tables after
+  the one-time migration.
+- Existing library tables: `folder`, `file`, `face`, `activation`,
+  `excluded_path`, `sample`, `sync_cursor`. The wider schema sketch in
   `AGENTS.md` is a target, not current.
 - File rows carry path, inode, size, mtime, parse version and status. Change
   detection is one `stat` for a known path, not a rescan.
 - The activation journal stores one row per active face. The unit of
   registration is the file path.
-- Collections store face IDs, so membership survives a different folder layout
-  and an offline volume.
+- Collection entries store a face key plus PostScript/family/style metadata, so
+  membership survives a different folder layout, an offline volume and a font
+  row disappearing.
 - Preferences: `~/Library/Preferences/com.10k24.urfonts.plist` holds appearance,
   system-font visibility and file-name fallback. The README lists the exact keys.
 - Settings export is versioned JSON. It carries folders, collections (by
@@ -121,12 +129,24 @@ expensive and cloud folders can block.
 
 ## Cloud folders
 
-Dataless File Provider files and iCloud placeholders are detected before open.
-Files that were never indexed are skipped and counted, with no row and no
-warning. An indexed file that becomes online-only keeps its faces, is marked
-`cloud`, and shows as unavailable in the font sheet. Materialized files are
-indexed on the next scan. Timeouts and offline failures are classified by
-`CloudAccess` and surface as retryable cloud errors, never as damaged fonts.
+Dataless File Provider files and iCloud placeholders are detected before open
+with one `stat` per item. Files that were never indexed are skipped and counted,
+with no row and no warning. An indexed file that becomes online-only keeps its
+faces, is marked `cloud`, and shows as unavailable in the font sheet. Materialized
+files are indexed on the next scan. Timeouts and offline failures are classified
+by `CloudAccess` and surface as retryable cloud errors, never as damaged fonts.
+
+Automatic scanning is focus-gated. While the app is inactive or the session is
+locked, no folder is walked and no database row is written; FSEvents may only
+buffer paths. Buffered changes are applied when the app becomes active. Cloud
+provider roots get no automatic full scan until the app has focus, and at most
+one per six hours while focused. A scan in flight when focus is lost is
+cancelled.
+
+FSEvents checkpoints live in `sync_cursor`, keyed by the set of volume UUIDs.
+On launch the stream replays from the stored event ID; a missing cursor, changed
+volume set, rollback or dropped-event flag falls back to a full scan. The cursor
+is written only after the batch has been applied.
 
 ## Google Fonts
 

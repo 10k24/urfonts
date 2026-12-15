@@ -51,6 +51,16 @@ public enum LibraryPath {
         return path.hasPrefix(prefix)
     }
 
+    /// File Provider roots. Enumerating these can block on the provider and is
+    /// never safe for background automatic scans.
+    public static func isCloudProvider(_ path: String) -> Bool {
+        let home = NSHomeDirectory()
+        return path.hasPrefix("/Library/CloudStorage/")
+            || path.hasPrefix(home + "/Library/CloudStorage/")
+            || path.hasPrefix("/Library/Mobile Documents/")
+            || path.hasPrefix(home + "/Library/Mobile Documents/")
+    }
+
     /// `first` relative to `second`, using canonical or resolved paths.
     public static func relation(_ first: String, _ second: String) -> Relation {
         if first == second { return .same }

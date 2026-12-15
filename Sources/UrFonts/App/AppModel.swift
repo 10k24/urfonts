@@ -4,6 +4,7 @@ import Observation
 import OSLog
 import SwiftUI
 import UrFontsCore
+import UrFontsUserData
 
 enum BrowserViewMode: String, CaseIterable {
     case list
@@ -275,6 +276,7 @@ final class AppModel {
     private static let fallbackNamesKey = "urfonts.fallbackFileNames"
 
     @ObservationIgnored private var database: LibraryDatabase?
+    @ObservationIgnored private var collectionStore: CollectionStore?
     @ObservationIgnored private var scanner: LibraryScanner?
     @ObservationIgnored private var activationEngine: ActivationEngine?
     @ObservationIgnored private var coverageIndexer: CoverageIndexer?
@@ -355,9 +357,22 @@ final class AppModel {
         }
     }
     @ObservationIgnored private var watcher: FolderWatcher?
-    @ObservationIgnored private var pendingChanges: [String: Set<String>] = [:]
+    @ObservationIgnored private var pendingChanges: [String: [String: WatchEvent]] = [:]
+    @ObservationIgnored private var pendingCursorEventID: UInt64 = 0
+    @ObservationIgnored private var appliedCursorEventID: UInt64 = 0
+    @ObservationIgnored private var watchScope: String?
     @ObservationIgnored private var debounceTask: Task<Void, Never>?
     @ObservationIgnored private var sweepTask: Task<Void, Never>?
+    @ObservationIgnored private var automaticTask: Task<Void, Never>?
+    @ObservationIgnored private var focusObservers: [NSObjectProtocol] = []
+    @ObservationIgnored private var isForeground = false
+    @ObservationIgnored private var isSessionActive = true
+    @ObservationIgnored private var pendingInitialScan = false
+    @ObservationIgnored private var pendingSweep = false
+    @ObservationIgnored private var pendingReload = false
+    @ObservationIgnored private var pendingGoogleSync = false
+    @ObservationIgnored private let scanPolicy = ScanPolicy()
+    @ObservationIgnored private var lastAttemptByRoot: [String: Date] = [:]
     @ObservationIgnored private var folderFamilyIDs: [String: Set<String>] = [:]
     @ObservationIgnored private let initialFolders: [URL]
     @ObservationIgnored private let databaseURL: URL?
@@ -402,6 +417,8 @@ final class AppModel {
         do {
             let database = try LibraryDatabase(url: databaseURL)
             self.database = database
+            let store = try openCollectionStore(libraryURL: databaseURL)
+            collectionStore = store
             scanner = LibraryScanner(database: database)
             activationEngine = ActivationEngine(database: database)
             coverageIndexer = CoverageIndexer(database: database)
@@ -422,12 +439,32 @@ final class AppModel {
             samples = try database.samples()
             restoreSelectedSample()
             folders = try database.folders()
-            collections = try database.collections()
+            collections = try store.collections()
             rebuildCollectionCounts()
             isLoading = false
-            setupWatching()
+
+            let watchedRoots = folders
+                .filter { $0.kind == .watched && !isIgnored($0.path) }
+                .map(\.path)
+            // Static folders have no FSEvents history. Any static folder means
+            // the launch pass must still scan the library.
+            let hasStaticFolders = folders.contains { $0.kind == .staticFolder }
+            let scope = hasStaticFolders
+                ? nil
+                : FolderWatcher.scope(for: watchedRoots)
+            let currentEventID = FolderWatcher.currentEventID
+            let cursor = scope.flatMap { try? database.scanCursor(scope: $0) }
+                .flatMap { $0.eventID > 0 && $0.eventID <= currentEventID ? $0 : nil }
+            let watcherStarted = setupWatching(since: cursor?.eventID)
+            appliedCursorEventID = cursor?.eventID ?? 0
+            if cursor == nil || !watcherStarted {
+                // Seed a checkpoint before the first full scan. Events after it
+                // replay next launch; the scan itself is authoritative now.
+                pendingCursorEventID = currentEventID
+            }
+            startFocusTracking()
             Task { await reconcileActivation() }
-            Task { await syncGoogleFonts() }
+            pendingGoogleSync = true
 
             if !initialFolders.isEmpty {
                 for folder in initialFolders {
@@ -436,20 +473,59 @@ final class AppModel {
             } else if !seededDefaults,
                       !folders.isEmpty,
                       !CommandLine.arguments.contains("--no-rescan") {
-                Task { await rescanAll() }
+                pendingInitialScan = !watcherStarted || cursor == nil
             }
+            runAutomaticWork()
         } catch {
             report(error)
             isLoading = false
         }
     }
 
-    func reload() async {
+    private func openCollectionStore(libraryURL: URL) throws -> CollectionStore {
+        let storeURL = libraryURL
+            .deletingLastPathComponent()
+            .appendingPathComponent(CollectionStore.databaseName)
+        let store = try CollectionStore(path: storeURL)
+        try store.migrateLegacyCollections(from: libraryURL)
+
+        if let database, try database.legacyCollectionTablesExist() {
+            let backupDirectory = libraryURL
+                .deletingLastPathComponent()
+                .appendingPathComponent("Backups", isDirectory: true)
+            try FileManager.default.createDirectory(
+                at: backupDirectory,
+                withIntermediateDirectories: true
+            )
+            let backupURL = backupDirectory.appendingPathComponent(
+                "library-before-collections-drop-\(UUID().uuidString).sqlite3"
+            )
+            try database.backup(to: backupURL)
+            try database.dropLegacyCollectionTables()
+        }
+        do {
+            try store.backup()
+        } catch {
+            report(error, context: "collection backup")
+        }
+        return store
+    }
+
+    func reload(changedFileIDs: Set<String> = []) async {
         guard let database else { return }
         let fallback = fallbackFileNames
+        let previous = snapshot
         do {
             let snapshot = try await Task.detached(priority: .userInitiated) {
-                try database.snapshot(fallbackFileNames: fallback)
+                if !changedFileIDs.isEmpty,
+                   let patched = try database.snapshot(
+                       updating: previous,
+                       changedFileIDs: changedFileIDs,
+                       fallbackFileNames: fallback
+                   ) {
+                    return patched
+                }
+                return try database.snapshot(fallbackFileNames: fallback)
             }.value
             self.snapshot = snapshot
             systemConflictByFamily = Self.systemConflictOwners(in: snapshot)
@@ -537,15 +613,15 @@ final class AppModel {
 
     private func collectionFaceIDs(_ id: String) -> Set<String> {
         if let cached = collectionFaceIDsCache[id] { return cached }
-        guard let database else { return [] }
-        let ids = (try? database.faceIDs(inCollection: id)) ?? []
+        guard let collectionStore else { return [] }
+        let ids = (try? collectionStore.faceKeys(in: id)) ?? []
         collectionFaceIDsCache[id] = ids
         return ids
     }
 
     private func collectionMembership() -> [String: Set<String>] {
         if let collectionMembershipCache { return collectionMembershipCache }
-        let loaded = (try? database?.collectionMembership()) ?? [:]
+        let loaded = (try? collectionStore?.membership()) ?? [:]
         collectionMembershipCache = loaded
         return loaded
     }
@@ -670,19 +746,14 @@ final class AppModel {
     }
 
     func rebuildCollectionCounts() {
-        let membership = collectionMembership()
-        var fontsByCollection: [String: Int] = [:]
-        for face in snapshot.faces {
-            for collectionID in membership[face.id] ?? [] {
-                fontsByCollection[collectionID, default: 0] += 1
-            }
-        }
-        collectionFontCounts = fontsByCollection
+        collectionFontCounts = Dictionary(
+            uniqueKeysWithValues: collections.map { ($0.id, $0.faceCount) }
+        )
     }
 
     func refreshCollections() {
-        guard let database else { return }
-        collections = (try? database.collections()) ?? []
+        guard collectionStore != nil else { return }
+        collections = (try? collectionStore?.collections()) ?? []
         collectionFaceIDsCache.removeAll()
         collectionMembershipCache = nil
         rebuildCollectionCounts()
@@ -690,12 +761,14 @@ final class AppModel {
 
     @discardableResult
     func createCollection(named name: String, family: CatalogFamily? = nil) -> String? {
-        guard let database else { return nil }
+        guard let collectionStore else { return nil }
         do {
-            let id = try database.createCollection(name: name)
+            let id = try collectionStore.createCollection(name: name)
             if let family {
-                let faces = snapshot.faces(in: family).map(\.id)
-                try database.addFaces(faces, toCollection: id)
+                try collectionStore.addEntries(
+                    collectionEntries(for: family),
+                    to: id
+                )
             }
             refreshCollections()
             return id
@@ -706,9 +779,9 @@ final class AppModel {
     }
 
     func renameCollection(_ collection: FontCollection, to name: String) {
-        guard let database else { return }
+        guard let collectionStore else { return }
         do {
-            try database.renameCollection(id: collection.id, name: name)
+            try collectionStore.renameCollection(id: collection.id, name: name)
             refreshCollections()
         } catch {
             report(error)
@@ -716,9 +789,9 @@ final class AppModel {
     }
 
     func deleteCollection(_ collection: FontCollection) {
-        guard let database else { return }
+        guard let collectionStore else { return }
         do {
-            try database.deleteCollection(id: collection.id)
+            try collectionStore.deleteCollection(id: collection.id)
             if selection == .collection(collection.id) {
                 selection = .all
             }
@@ -729,17 +802,29 @@ final class AppModel {
     }
 
     func toggleCollection(_ collectionID: String, family: CatalogFamily) {
-        guard let database else { return }
-        let faceIDs = snapshot.faces(in: family).map(\.id)
+        guard let collectionStore else { return }
+        let entries = collectionEntries(for: family)
+        let faceKeys = Set(entries.map(\.faceKey))
         do {
             if isInCollection(family, collectionID) {
-                try database.removeFaces(faceIDs, fromCollection: collectionID)
+                try collectionStore.removeEntries(faceKeys, from: collectionID)
             } else {
-                try database.addFaces(faceIDs, toCollection: collectionID)
+                try collectionStore.addEntries(entries, to: collectionID)
             }
             refreshCollection(collectionID)
         } catch {
             report(error)
+        }
+    }
+
+    private func collectionEntries(for family: CatalogFamily) -> [CollectionEntry] {
+        snapshot.faces(in: family).map { face in
+            CollectionEntry(
+                faceKey: face.id,
+                postscriptName: face.postscriptName,
+                familyName: family.name,
+                styleName: face.style
+            )
         }
     }
 
@@ -779,9 +864,7 @@ final class AppModel {
     private func refreshCollection(_ collectionID: String) {
         collectionMembershipCache = nil
         collectionFaceIDsCache.removeValue(forKey: collectionID)
-        if let database {
-            collections = (try? database.collections()) ?? collections
-        }
+        collections = (try? collectionStore?.collections()) ?? collections
         rebuildCollectionCounts()
         visibleCache = nil
         rebuildVisible()
@@ -815,6 +898,10 @@ final class AppModel {
     /// Indexes downloads made outside the app (for example by the CLI) and
     /// keeps the managed folder in the library across launches.
     func syncGoogleFonts() async {
+        guard isForeground || CommandLine.arguments.contains("--headless") else {
+            pendingGoogleSync = true
+            return
+        }
         guard let scanner,
               let root = try? googleFontsRoot(),
               let contents = try? FileManager.default.contentsOfDirectory(atPath: root.path),
@@ -822,11 +909,15 @@ final class AppModel {
             return
         }
         do {
-            _ = try await scanner.scan(
+            let report = try await scanner.scan(
                 folder: root,
                 kind: .managed
             )
-            await reload()
+            if report.hasChanges {
+                await reload(changedFileIDs: report.changedFileIDs)
+            }
+        } catch is CancellationError {
+            pendingGoogleSync = true
         } catch {
             report(error)
         }
@@ -1094,10 +1185,10 @@ final class AppModel {
             )
         }
         let collectionConfigs = collections.map { collection in
-            let faceIDs = collectionFaceIDs(collection.id)
-            let fonts = snapshot.faces
-                .filter { faceIDs.contains($0.id) }
+            let entries = (try? collectionStore?.entries(in: collection.id)) ?? []
+            let fonts = entries
                 .map(\.postscriptName)
+                .filter { !$0.isEmpty }
                 .sorted()
             return LibraryConfiguration.Collection(
                 name: collection.name,
@@ -1192,17 +1283,34 @@ final class AppModel {
         await reload()
 
         for item in config.collections {
+            guard let collectionStore else { continue }
             let collectionID: String
             if let existing = collections.first(where: { $0.name == item.name }) {
                 collectionID = existing.id
             } else {
-                collectionID = try database.createCollection(name: item.name)
+                collectionID = try collectionStore.createCollection(name: item.name)
             }
             let names = Set(item.fonts.map { $0.lowercased() })
-            let faceIDs = snapshot.faces
-                .filter { names.contains($0.postscriptName.lowercased()) }
-                .map(\.id)
-            try database.addFaces(faceIDs, toCollection: collectionID)
+            var entries: [CollectionEntry] = []
+            var matched = Set<String>()
+            for face in snapshot.faces where names.contains(face.postscriptName.lowercased()) {
+                matched.insert(face.postscriptName.lowercased())
+                entries.append(CollectionEntry(
+                    faceKey: face.id,
+                    postscriptName: face.postscriptName,
+                    familyName: face.family,
+                    styleName: face.style
+                ))
+            }
+            for name in names where !matched.contains(name) {
+                entries.append(CollectionEntry(
+                    faceKey: "missing:\(name)",
+                    postscriptName: name,
+                    familyName: "",
+                    styleName: ""
+                ))
+            }
+            try collectionStore.addEntries(entries, to: collectionID)
         }
         refreshCollections()
 
@@ -1599,7 +1707,9 @@ final class AppModel {
         do {
             let report = try await scanner.scan(folder: resolved, kind: kind)
             present(report)
-            await reload()
+            if report.hasChanges {
+                await reload(changedFileIDs: report.changedFileIDs)
+            }
             folders = try database.folders()
             setupWatching()
             await reconcileActivation()
@@ -1732,6 +1842,7 @@ final class AppModel {
         do {
             var addedFaces = 0
             var cloudErrors = 0
+            var changedIDs = Set<String>()
             for (directory, directoryFiles) in grouped {
                 let covering = folders
                     .filter { LibraryPath.isInside(directory, root: $0.path) }
@@ -1744,12 +1855,15 @@ final class AppModel {
                 )
                 addedFaces += report.faces
                 cloudErrors += report.cloudErrors
+                changedIDs.formUnion(report.changedFileIDs)
             }
             status = "Added: \(addedFaces) \(addedFaces == 1 ? "font" : "fonts") from \(files.count) \(files.count == 1 ? "file" : "files")"
             if cloudErrors > 0 {
                 errorMessage = CloudAccess.message
             }
-            await reload()
+            if !changedIDs.isEmpty {
+                await reload(changedFileIDs: changedIDs)
+            }
             folders = try database.folders()
             setupWatching()
         } catch {
@@ -2039,134 +2153,531 @@ final class AppModel {
 
     // MARK: - Watching
 
-    private func setupWatching() {
-        guard !CommandLine.arguments.contains("--headless") else { return }
+    @discardableResult
+    private func setupWatching(since eventID: UInt64? = nil) -> Bool {
+        guard !CommandLine.arguments.contains("--headless") else { return false }
         watcher?.stop()
         watcher = nil
         debounceTask?.cancel()
+        debounceTask = nil
         sweepTask?.cancel()
+        sweepTask = nil
+        automaticTask?.cancel()
+        automaticTask = nil
+        watchScope = nil
+        pendingCursorEventID = 0
+        appliedCursorEventID = 0
 
         let roots = folders
             .filter { $0.kind == .watched && !isIgnored($0.path) }
             .map(\.path)
-        guard !roots.isEmpty else { return }
+        guard !roots.isEmpty else { return false }
 
+        watchScope = FolderWatcher.scope(for: roots)
         let watcher = FolderWatcher()
-        watcher.start(roots: roots) { [weak self] changes in
+        let started = watcher.start(roots: roots, since: eventID) { [weak self] batch in
             Task { @MainActor in
-                self?.receivedChanges(changes)
+                self?.receivedChanges(batch)
             }
         }
+        guard started else { return false }
         self.watcher = watcher
         scheduleSweep()
+        return true
     }
 
-    private func receivedChanges(_ changes: [(root: String, path: String)]) {
-        for change in changes {
-            pendingChanges[change.root, default: []].insert(change.path)
+    private func startFocusTracking() {
+        guard NSApp != nil, !CommandLine.arguments.contains("--headless") else {
+            isForeground = false
+            return
         }
+        isForeground = NSApplication.shared.isActive
+
+        let appCenter = NotificationCenter.default
+        focusObservers.append(appCenter.addObserver(
+            forName: NSApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.applicationDidBecomeActive() }
+        })
+        focusObservers.append(appCenter.addObserver(
+            forName: NSApplication.didResignActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.applicationDidResignActive() }
+        })
+
+        let workspaceCenter = NSWorkspace.shared.notificationCenter
+        focusObservers.append(workspaceCenter.addObserver(
+            forName: NSWorkspace.sessionDidResignActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.sessionDidResignActive() }
+        })
+        focusObservers.append(workspaceCenter.addObserver(
+            forName: NSWorkspace.sessionDidBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.sessionDidBecomeActive() }
+        })
+    }
+
+    private func applicationDidBecomeActive() {
+        guard isSessionActive else { return }
+        isForeground = true
+        pendingSweep = true
+        runAutomaticWork()
+    }
+
+    private func applicationDidResignActive() {
+        isForeground = false
+        automaticTask?.cancel()
+        automaticTask = nil
         debounceTask?.cancel()
+        debounceTask = nil
+        pendingSweep = true
+    }
+
+    private func sessionDidResignActive() {
+        isSessionActive = false
+        applicationDidResignActive()
+    }
+
+    private func sessionDidBecomeActive() {
+        isSessionActive = true
+        guard NSApplication.shared.isActive else { return }
+        applicationDidBecomeActive()
+    }
+
+    private func receivedChanges(_ batch: WatchBatch) {
+        // FSEvents can redeliver the event at the checkpoint. It was already
+        // applied before the cursor was written; do not scan it again.
+        if appliedCursorEventID > 0,
+           batch.lastEventID > 0,
+           batch.lastEventID <= appliedCursorEventID,
+           batch.events.allSatisfy({ $0.eventID <= appliedCursorEventID }) {
+            return
+        }
+        for event in batch.events {
+            let existing = pendingChanges[event.root]?[event.path]
+            pendingChanges[event.root, default: [:]][event.path] = WatchEvent(
+                root: event.root,
+                path: event.path,
+                isDirectory: event.isDirectory || (existing?.isDirectory ?? false),
+                isFile: event.isFile || (existing?.isFile ?? false),
+                requiresFullScan: event.requiresFullScan
+                    || (existing?.requiresFullScan ?? false),
+                eventID: max(event.eventID, existing?.eventID ?? 0)
+            )
+        }
+        if batch.lastEventID > 0 {
+            pendingCursorEventID = max(pendingCursorEventID, batch.lastEventID)
+        }
+        trimPendingChanges()
+        guard isForeground else { return }
+        schedulePendingChangeWork()
+    }
+
+    private func schedulePendingChangeWork() {
+        debounceTask?.cancel()
+        guard isForeground else { return }
         debounceTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(1))
             guard !Task.isCancelled, let self else { return }
-            let pending = self.pendingChanges
-            self.pendingChanges.removeAll()
-            await self.applyChanges(pending)
+            self.runAutomaticWork()
         }
     }
 
-    private func applyChanges(_ changes: [String: Set<String>]) async {
+    /// A long background stretch must not retain every changed path. At the cap,
+    /// the root path becomes a directory event, which promotes the next scan to
+    /// one full scan of that root.
+    private func trimPendingChanges() {
+        let oversized = pendingChanges
+            .filter { $0.value.count > 4096 }
+            .map(\.key)
+        for root in oversized {
+            pendingChanges[root] = [
+                root: WatchEvent(
+                    root: root,
+                    path: root,
+                    isDirectory: true,
+                    isFile: false,
+                    requiresFullScan: true,
+                    eventID: pendingCursorEventID
+                ),
+            ]
+        }
+    }
+
+    private func mergePendingChanges(_ changes: [String: [String: WatchEvent]]) {
+        for (root, events) in changes {
+            for (path, event) in events {
+                let existing = pendingChanges[root]?[path]
+                pendingChanges[root, default: [:]][path] = WatchEvent(
+                    root: event.root,
+                    path: event.path,
+                    isDirectory: event.isDirectory || (existing?.isDirectory ?? false),
+                    isFile: event.isFile || (existing?.isFile ?? false),
+                    requiresFullScan: event.requiresFullScan
+                        || (existing?.requiresFullScan ?? false),
+                    eventID: max(event.eventID, existing?.eventID ?? 0)
+                )
+            }
+        }
+        trimPendingChanges()
+    }
+
+    private func runAutomaticWork() {
+        guard isForeground, isSessionActive, automaticTask == nil else { return }
+        automaticTask = Task { [weak self] in
+            await self?.drainAutomaticWork()
+            guard let self else { return }
+            self.automaticTask = nil
+            if self.hasPendingAutomaticWork() {
+                self.runAutomaticWork()
+            }
+        }
+    }
+
+    private func hasPendingAutomaticWork() -> Bool {
+        pendingReload
+            || pendingInitialScan
+            || pendingSweep
+            || pendingGoogleSync
+            || pendingCursorEventID != 0
+            || !pendingChanges.isEmpty
+            || anyRootDue(now: Date())
+    }
+
+    private func anyRootDue(now: Date) -> Bool {
+        folders.contains { isDue($0, now: now) }
+    }
+
+    private func isDue(_ folder: LibraryFolder, now: Date) -> Bool {
+        guard !isIgnored(folder.path) else { return false }
+        guard scanPolicy.isDue(
+            path: folder.path,
+            kind: folder.kind,
+            lastScanAt: folder.lastScanAt,
+            now: now
+        ) else {
+            return false
+        }
+        if let lastAttempt = lastAttemptByRoot[folder.path],
+           now.timeIntervalSince(lastAttempt) < 15 * 60 {
+            return false
+        }
+        return true
+    }
+
+    private func drainAutomaticWork() async {
+        while isForeground, isSessionActive, !Task.isCancelled {
+            if pendingReload {
+                pendingReload = false
+                await reload()
+                continue
+            }
+
+            if pendingGoogleSync {
+                pendingGoogleSync = false
+                await syncGoogleFonts()
+                continue
+            }
+
+            if pendingInitialScan {
+                pendingInitialScan = false
+                do {
+                    try await rescanAllRoots()
+                } catch is CancellationError {
+                    pendingInitialScan = true
+                    pendingReload = true
+                    return
+                } catch {
+                    report(error)
+                }
+                continue
+            }
+
+            if !pendingChanges.isEmpty {
+                let changes = pendingChanges
+                pendingChanges.removeAll()
+                do {
+                    try await applyChanges(changes)
+                } catch is CancellationError {
+                    mergePendingChanges(changes)
+                    pendingReload = true
+                    pendingSweep = true
+                    return
+                } catch {
+                    report(error)
+                }
+                continue
+            }
+
+            if pendingSweep || anyRootDue(now: Date()) {
+                pendingSweep = false
+                do {
+                    try await sweepOnce()
+                } catch is CancellationError {
+                    pendingReload = true
+                    pendingSweep = true
+                    return
+                } catch {
+                    report(error)
+                }
+                continue
+            }
+
+            if pendingCursorEventID != 0,
+               pendingChanges.isEmpty,
+               !pendingInitialScan {
+                await persistWatchCursor()
+            }
+            break
+        }
+    }
+
+    private func persistWatchCursor() async {
+        guard pendingCursorEventID != 0 else { return }
+        guard let database, let scope = watchScope else {
+            pendingCursorEventID = 0
+            return
+        }
+        let eventID = pendingCursorEventID
+        do {
+            try await Task.detached {
+                try database.setScanCursor(scope: scope, eventID: eventID)
+            }.value
+            appliedCursorEventID = max(appliedCursorEventID, eventID)
+            if pendingCursorEventID == eventID {
+                pendingCursorEventID = 0
+            }
+        } catch {
+            // A lost checkpoint means replay next launch; never spin on it.
+            pendingCursorEventID = 0
+            report(error)
+        }
+    }
+
+    private func applyChanges(_ changes: [String: [String: WatchEvent]]) async throws {
         guard let scanner else { return }
         var reloadNeeded = false
+        var changedIDs = Set<String>()
         let manager = FileManager.default
 
-        for (root, changedPaths) in changes {
+        for (root, eventMap) in changes {
+            try Task.checkCancellation()
             guard let folder = folders.first(where: { $0.path == root }) else { continue }
             guard !isIgnored(root) else { continue }
-            let paths = changedPaths.filter { !isIgnored($0) }
-            guard !paths.isEmpty else { continue }
+            let events = eventMap.values.filter { !isIgnored($0.path) }
+            guard !events.isEmpty else { continue }
 
-            // A directory event means the subtree changed; scan the folder.
-            var needsFullScan = false
-            for path in paths {
-                var isDirectory: ObjCBool = false
-                let exists = manager.fileExists(atPath: path, isDirectory: &isDirectory)
-                if exists, isDirectory.boolValue {
-                    needsFullScan = true
-                    break
+            var needsFullScan = events.contains {
+                $0.requiresFullScan || $0.path == root
+            }
+            var filePaths = Set<String>()
+            var directoryPaths = Set<String>()
+
+            for event in events {
+                if event.isDirectory {
+                    directoryPaths.insert(event.path)
+                } else if event.isFile {
+                    filePaths.insert(event.path)
+                } else {
+                    // Coalesced events can omit type flags. A stat is cheaper
+                    // than a full root scan; this is only for those events.
+                    var isDirectory: ObjCBool = false
+                    let exists = manager.fileExists(
+                        atPath: event.path,
+                        isDirectory: &isDirectory
+                    )
+                    if exists, isDirectory.boolValue {
+                        directoryPaths.insert(event.path)
+                    } else if !exists,
+                              (event.path as NSString).pathExtension.isEmpty {
+                        // A removed directory cannot be delta-scanned by path.
+                        needsFullScan = true
+                    } else {
+                        filePaths.insert(event.path)
+                    }
                 }
-                if !exists, (path as NSString).pathExtension.isEmpty {
+            }
+
+            // Shallowest directory wins; scanning a parent already covers a
+            // child event.
+            var directories: [String] = []
+            for path in directoryPaths.sorted(by: { $0.count < $1.count })
+            where !directories.contains(where: {
+                LibraryPath.isInside(path, root: $0)
+            }) {
+                directories.append(path)
+            }
+
+            for directory in directories where !needsFullScan {
+                var isDirectory: ObjCBool = false
+                if !manager.fileExists(
+                    atPath: directory,
+                    isDirectory: &isDirectory
+                ) || !isDirectory.boolValue {
+                    // A removed or renamed directory: reconcile the root.
                     needsFullScan = true
-                    break
+                }
+            }
+
+            if !needsFullScan {
+                filePaths = filePaths.filter { path in
+                    !directories.contains {
+                        LibraryPath.isInside(path, root: $0)
+                    }
                 }
             }
 
             do {
-                let report: ScanReport
                 if needsFullScan {
-                    report = try await scanner.scan(
+                    let report = try await scanner.scan(
                         folder: URL(fileURLWithPath: root),
                         kind: folder.kind
                     )
-                } else {
-                    report = try await scanner.scan(
-                        changes: Array(paths),
-                        folder: URL(fileURLWithPath: root),
-                        kind: folder.kind
-                    )
+                    try Task.checkCancellation()
+                    present(report)
+                    reloadNeeded = reloadNeeded || report.hasChanges
+                    changedIDs.formUnion(report.changedFileIDs)
+                    continue
                 }
-                present(report)
-                reloadNeeded = true
+
+                if !filePaths.isEmpty {
+                    let report = try await scanner.scan(
+                        changes: Array(filePaths),
+                        folder: URL(fileURLWithPath: root),
+                        kind: folder.kind
+                    )
+                    try Task.checkCancellation()
+                    present(report)
+                    reloadNeeded = reloadNeeded || report.hasChanges
+                    changedIDs.formUnion(report.changedFileIDs)
+                }
+
+                for directory in directories {
+                    let report = try await scanner.scan(
+                        subtree: directory,
+                        folder: URL(fileURLWithPath: root),
+                        kind: folder.kind
+                    )
+                    try Task.checkCancellation()
+                    present(report)
+                    reloadNeeded = reloadNeeded || report.hasChanges
+                    changedIDs.formUnion(report.changedFileIDs)
+                }
+            } catch is CancellationError {
+                throw CancellationError()
             } catch {
                 report(error)
             }
         }
+
         if reloadNeeded {
-            await reload()
+            await reload(changedFileIDs: changedIDs)
             await reconcileActivation()
+        } else if let database {
+            // A delta/full scan still advanced last_scan_at. Refresh the
+            // folder stamps so the sweep policy does not immediately repeat it.
+            folders = (try? database.folders()) ?? folders
         }
     }
 
-    private func scan(rootPaths: [String]) async {
+    private func scanRoots(_ rootPaths: [String]) async throws {
         guard let scanner else { return }
         var changed = false
+        var changedIDs = Set<String>()
         for path in rootPaths {
+            try Task.checkCancellation()
             guard let folder = folders.first(where: { $0.path == path }) else { continue }
             guard !isIgnored(path) else { continue }
+            lastAttemptByRoot[path] = Date()
             do {
                 let report = try await scanner.scan(
                     folder: URL(fileURLWithPath: path),
                     kind: folder.kind
                 )
+                try Task.checkCancellation()
                 present(report)
-                changed = true
+                changed = changed || report.hasChanges
+                changedIDs.formUnion(report.changedFileIDs)
+            } catch is CancellationError {
+                throw CancellationError()
             } catch {
                 report(error)
             }
         }
         if changed {
-            await reload()
+            await reload(changedFileIDs: changedIDs)
             await reconcileActivation()
+        } else if let database {
+            folders = (try? database.folders()) ?? folders
         }
     }
 
+    /// Compatibility wrapper for user-initiated folder rescans. Automatic
+    /// scans go through `scanRoots` so cancellation can propagate.
+    private func scan(rootPaths: [String]) async {
+        do {
+            try await scanRoots(rootPaths)
+        } catch is CancellationError {
+            pendingReload = true
+            pendingSweep = true
+        } catch {
+            report(error)
+        }
+    }
+
+    private func sweepOnce() async throws {
+        guard isForeground else {
+            pendingSweep = true
+            return
+        }
+        let now = Date()
+        let due = folders
+            .filter { isDue($0, now: now) }
+            .map(\.path)
+        guard !due.isEmpty else { return }
+        try await scanRoots(due)
+    }
+
     private func scheduleSweep() {
+        sweepTask?.cancel()
         sweepTask = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(300))
-                guard !Task.isCancelled, let self else { return }
-                let roots = self.folders
-                    .filter { $0.kind == .watched && !self.isIgnored($0.path) }
-                    .map(\.path)
-                await self.scan(rootPaths: roots)
+                guard let self else { return }
+                try? await Task.sleep(for: .seconds(self.scanPolicy.tickInterval))
+                guard !Task.isCancelled else { return }
+                guard self.isForeground, self.isSessionActive else { continue }
+                self.pendingSweep = true
+                self.runAutomaticWork()
             }
         }
     }
 
     func rescanAll() async {
+        do {
+            try await rescanAllRoots()
+        } catch is CancellationError {
+            pendingInitialScan = true
+            pendingReload = true
+        } catch {
+            report(error)
+        }
+    }
+
+    private func rescanAllRoots() async throws {
         guard let database, let scanner else { return }
         var changed = false
+        var changedIDs = Set<String>()
         for folder in folders {
+            try Task.checkCancellation()
             guard !isIgnored(folder.path) else { continue }
             status = "Scanning: \(folder.name)…"
             do {
@@ -2174,18 +2685,22 @@ final class AppModel {
                     folder: URL(fileURLWithPath: folder.path),
                     kind: folder.kind
                 )
+                try Task.checkCancellation()
                 present(report)
                 changed = changed || report.hasChanges
+                changedIDs.formUnion(report.changedFileIDs)
+            } catch is CancellationError {
+                throw CancellationError()
             } catch {
                 report(error)
             }
         }
         if changed {
-            await reload()
-            folders = (try? database.folders()) ?? folders
+            await reload(changedFileIDs: changedIDs)
             await reconcileActivation()
         } else {
             status = "No changes"
+            folders = (try? database.folders()) ?? folders
         }
     }
 
@@ -2226,11 +2741,12 @@ final class AppModel {
             }
             present(report)
             if report.hasChanges {
-                await reload()
+                await reload(changedFileIDs: report.changedFileIDs)
                 folders = (try? database.folders()) ?? folders
                 await reconcileActivation()
             } else {
                 status = "No changes"
+                folders = (try? database.folders()) ?? folders
             }
         } catch {
             report(error)

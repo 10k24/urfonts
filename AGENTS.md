@@ -75,7 +75,9 @@ These are the facts the design rests on. Verify before changing any of them.
 - Reconcile at launch drops journal rows whose scope no longer matches fontd. It
   never re-registers anything by itself.
 - Re-parsing a changed file must preserve activation rows: face IDs are stable,
-  so capture them before the face delete and reinsert after the insert.
+  so capture them before the face delete and reinsert after the insert. Collection
+  entries are separate user data and must never be referenced by a face foreign
+  key or cascade.
 - Fonts under `/System/Library/Fonts`, `/Library/Fonts` or
   `~/Library/Fonts` are installed, not ours, but only while the file exists.
   Check `fileStatus == "ok"` first: a missing FontBase copy must show as missing,
@@ -273,6 +275,11 @@ These are the facts the design rests on. Verify before changing any of them.
 - The snapshot is the warm-launch cost. One joined query, positional row reads,
   memoized family keys, lowercased search folds. Measure with
   `urfonts-cli stats` before adding a cache.
+- A delta of up to 200 changed files patches only the affected families through
+  `snapshot(updating:changedFileIDs:)`. Larger deltas, fallback-name mode and
+  family-key collisions rebuild the full snapshot. Unaffected families are
+  reused; indices and installed-name ownership are recomputed from the merged
+  faces.
 - Search covers family, styles and PostScript names. Family grouping uses a
   case- and diacritic-folded key; search folds only lowercase because it runs on
   every style and PostScript name.
@@ -282,12 +289,17 @@ These are the facts the design rests on. Verify before changing any of them.
 - `visibleFamilies` is a stored array rebuilt only when query, filter, selection
   or the catalog changes. Never filter inside a view body: a fresh array per
   scroll tick made SwiftUI diff thousands of rows and was the search-result lag.
-- Collections store face IDs, not family IDs. A family is in a collection when
-  any of its faces is. Missing files keep their faces, so collection membership
-  survives an offline volume. Counts are cached per collection. The collection
-  menu activates or deactivates all stored faces in bulk. Collections are always
+- Collections are user data in `collections.sqlite3`, owned by the
+  `UrFontsUserData` target and `CollectionStore`. The store is append-only
+  `collection_events`; there are no mutable collection tables and no foreign
+  keys to faces. Reparse, delete, ignore, missing cleanup, folder removal and
+  snapshot changes therefore cannot touch collection data. Entries retain their
+  face key plus PostScript/family/style metadata, so a missing font stays in the
+  collection. A family is in a collection when any stored face key resolves to
+  one of its faces. Counts are stored entry counts. Collections are always
   listed alphabetically (`localizedStandardCompare`, creation time as the
   tie-break): the sidebar has no drag reordering, so name order is the contract.
+  The collection menu activates or deactivates all stored faces in bulk.
 - Active is a selection scope over the activation journal, not a folder. It
   lists families with any active face and counts active faces; changing the
   journal invalidates the visible cache. Installed system fonts never appear.
@@ -374,8 +386,9 @@ These are the facts the design rests on. Verify before changing any of them.
   status is not `ok`. Duplicates only count `ok` files; a missing duplicate is
   noise. Duplicate names are informational; activation is still allowed. Warning
   types are collapsed `DisclosureGroup`s so the page reads as a summary. Remove
-  Missing Entries deletes only the stale rows, after confirmation, because
-  collection membership goes with them. No file on disk is deleted or moved.
+  Missing Entries deletes only the stale rows, after confirmation. Collection
+  entries live in the user-data store and are unaffected. No file on disk is
+  deleted or moved.
 - System fonts are faces under `/System/Library/Fonts`. `/Library/Fonts` and
   `~/Library/Fonts` are user-installed, not system. The `showSystemFonts`
   setting (default on) hides a family only when every face is a system font.
@@ -423,14 +436,26 @@ These are the facts the design rests on. Verify before changing any of them.
   paths. `LibraryPath.relation` is the only owner of same/ancestor/descendant
   checks; do not compare with ad-hoc string prefixes. Without this every
   watched-file delta looks like a new file and `~/Fonts` duplicates `/Users/...`.
-- The watcher reports `(root, changed path)` pairs. A file event triggers a
-  delta scan of those paths only; a directory event triggers a folder scan. A
-  five-minute sweep covers missed events. There is no event replay across app
-  launches: the launch rescan is the recovery path.
+- The watcher reports `(root, changed path)` pairs with FSEvents flags and
+  event IDs. A file event triggers a delta scan of those paths only; a directory
+  event scans that subtree; dropped events, wrapped IDs or root changes force a
+  full root scan. Event IDs are persisted in `sync_cursor` under a scope built
+  from the watched volume UUIDs. On launch the stream replays from that cursor;
+  a missing or invalid cursor, a changed volume set, or an event-ID rollback
+  forces the launch rescan. A scan in flight when focus is lost is cancelled; a
+  cancellation after a database apply schedules a snapshot reload.
+- Automatic scans are focus-gated: while the app is inactive or the session is
+  locked, nothing walks the filesystem or writes the database. FSEvents may
+  buffer paths; they are applied on activation. Cloud provider roots get no
+  automatic full scan until the app has focus, at most one per six hours while
+  focused.
+- A scan with no changed rows skips the snapshot rebuild entirely. Already-cloud
+  rows are not rewritten on later sweeps. `LibraryScanner` reads one `stat` per
+  item for type, size, inode, mtime and dataless state; do not add a second URL
+  resource-value pass on File Provider roots.
 - The toolbar reload is scope-aware. A selected folder scans that root; a
   selected subfolder scans only that subtree through `scan(subtree:)`; other
-  scopes keep the all-folders action. A scan with no changed rows skips the
-  snapshot rebuild entirely.
+  scopes keep the all-folders action.
 - AppModel owns exactly one `LibraryScanner` actor. Watcher deltas, sweeps,
   rescans, folder adds, font adds and Google indexing all go through it. Never
   create a scanner per call: two actors can read the same pre-insert state and
@@ -597,6 +622,8 @@ Sources/UrFonts              SwiftUI app, MainActor by default
   Settings/                  Settings scene, ignored folders
   Sidebar/ Browser/ FontPage/ Providers/ Components/ Spikes/
                              (Info, Windows planned)
+Sources/UrFontsUserData      append-only collection events, backups
+                             (not linked into urfonts-cli)
 Sources/urfonts-cli          index, search, folders, activation, headless
 BENCH.md                     Release measurements, method and raw numbers
 Tests/UrFontsCoreTests       parser, scanner, catalog, activation with fakes
@@ -618,7 +645,8 @@ Rules:
 - State lives in structs, behavior as methods. No module-level mutable globals.
 - `AppModel` owns state; views render and send commands. One command seam.
 - Feature code goes in a deep module in `UrFontsCore`; the app layer is UI and
-  orchestration only.
+  orchestration only. User-owned collection data belongs to `UrFontsUserData`,
+  which the scanner and CLI must never depend on.
 - Any code that walks the library or reads a file runs off the main actor.
 
 ## Data model
@@ -630,6 +658,9 @@ field listed here that the store does not have.
 ```
 folder(id, path, kind static|watched, added_at, last_scan_at, last_event_id, available)
 excluded_path(path, added_at)
+sync_cursor(scope, event_id, updated_at)
+collection_events(seq, event_id, kind, collection_id, name, sort, face_key,
+                  postscript_name, family_name, style_name, source, created_at)
 file(id, folder_id, path, volume_id, inode, size, mtime_ns, parse_version,
      face_count, status ok|missing|damaged, first_seen, last_seen)
 face(id, file_id, face_index, postscript_name, family_name, style_name, full_name,
@@ -638,8 +669,6 @@ face(id, file_id, face_index, postscript_name, family_name, style_name, full_nam
      descender, panose, vendor_id, designer, license_url, embedding,
      feature_tags, coverage_bloom, metrics_json, tags_auto)
 family(id, display_name, sort_name, classification, foundry, year)
-collection(id, name, parent_id, sort)
-collection_item(collection_id, face_id)
 tag(id, name, color, kind user|auto)
 face_tag(face_id, tag_id)
 note(face_id, body), rating(face_id, stars)
@@ -666,6 +695,7 @@ Measured on the large fixture library. These are gates, not aspirations.
 | Grid scroll | at least 60 fps |
 | Steady RSS while scrolling | under 300 MB, flat with library size |
 | Font files read at warm launch | zero |
+| Background CPU, app inactive | under 5% |
 | Activate one family to confirmed | under 250 ms |
 
 ## Swift conventions

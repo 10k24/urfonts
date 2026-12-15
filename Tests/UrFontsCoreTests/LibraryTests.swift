@@ -40,6 +40,15 @@ struct LibraryTests {
         #expect(counts.files == 40)
         #expect(counts.faces == 40)
         #expect(counts.missing == 0)
+
+        let folder = try #require(try database.folders().first)
+        #expect(folder.lastScanAt != nil)
+
+        #expect(try database.scanCursor(scope: "test-scope") == nil)
+        try database.setScanCursor(scope: "test-scope", eventID: 42)
+        #expect(try database.scanCursor(scope: "test-scope")?.eventID == 42)
+        try database.setScanCursor(scope: "test-scope", eventID: 99)
+        #expect(try database.scanCursor(scope: "test-scope")?.eventID == 99)
     }
 
     @Test("families group four styles")
@@ -452,16 +461,6 @@ struct LibraryTests {
         #expect(try reopened.ignoredPaths() == [ignored])
     }
 
-    @Test("collections are listed alphabetically")
-    func collectionsAlphabetical() throws {
-        let database = try LibraryDatabase(inMemory: true)
-        _ = try database.createCollection(name: "zebra")
-        _ = try database.createCollection(name: "Alpha")
-        _ = try database.createCollection(name: "beta")
-
-        #expect(try database.collections().map(\.name) == ["Alpha", "beta", "zebra"])
-    }
-
     @Test("missing cleanup deletes only unavailable rows")
     func removeMissing() async throws {
         let root = try makeLibrary(count: 4)
@@ -470,11 +469,6 @@ struct LibraryTests {
         let database = try LibraryDatabase(inMemory: true)
         let scanner = LibraryScanner(database: database)
         _ = try await scanner.scan(folder: root)
-        let collectionID = try database.createCollection(name: "Keep")
-        try database.addFaces(
-            try database.snapshot().faces.map(\.id),
-            toCollection: collectionID
-        )
 
         let removedFile = root.appendingPathComponent("FixtureFamily00001-Regular.ttf")
         try FileManager.default.removeItem(at: removedFile)
@@ -486,7 +480,6 @@ struct LibraryTests {
         #expect(counts.files == 3)
         #expect(counts.missing == 0)
         #expect(try database.problemFiles().isEmpty)
-        #expect(try database.faceIDs(inCollection: collectionID).count == 3)
     }
 
     @Test("cloud placeholders are skipped without warning rows")
@@ -513,6 +506,7 @@ struct LibraryTests {
         let report = try await placeholderScanner.scan(folder: root)
         #expect(report.skippedCloud == 1)
         #expect(report.removedFiles == 0)
+        #expect(report.updatedCloudFiles == 1)
         #expect(try database.counts().files == 1)
         #expect(try database.counts().missing == 0)
         #expect(try database.problemFiles().isEmpty)
@@ -521,6 +515,11 @@ struct LibraryTests {
         #expect(family.missingFaceCount == 0)
         #expect(!family.countLabel.contains("cloud"))
         #expect(try database.deleteMissingFiles() == 0)
+
+        // A later sweep sees the same placeholder and must not rewrite the row.
+        let repeated = try await placeholderScanner.scan(folder: root)
+        #expect(repeated.skippedCloud == 1)
+        #expect(repeated.updatedCloudFiles == 0)
 
         // Materialized files return to normal on the next scan.
         _ = try await LibraryScanner(database: database).scan(folder: root)

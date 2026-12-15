@@ -110,6 +110,9 @@ public struct CatalogFilter: Sendable, Equatable {
 /// copies, no nested arrays.
 public struct CatalogFamily: Sendable, Identifiable, Equatable {
     public let id: String
+    /// Sort key used to merge rebuilt families into an existing snapshot.
+    /// Display order is by `sortKey`, then `id`.
+    let sortKey: String
     public let name: String
     public let faceRange: Range<Int>
     /// Lowercased UTF-8 haystack for substring search. Bytes are much faster
@@ -135,6 +138,24 @@ public struct CatalogFamily: Sendable, Identifiable, Equatable {
     public let preferredFaceIDs: [String]
 
     public var faceCount: Int { faceRange.count }
+
+    /// A copy with a new location in the global face array.
+    func withRange(_ range: Range<Int>) -> CatalogFamily {
+        CatalogFamily(
+            id: id,
+            sortKey: sortKey,
+            name: name,
+            faceRange: range,
+            searchBlob: searchBlob,
+            hasVariableFace: hasVariableFace,
+            scriptMask: scriptMask,
+            scriptSampleLength: scriptSampleLength,
+            hasDuplicatePostScriptNames: hasDuplicatePostScriptNames,
+            missingFaceCount: missingFaceCount,
+            styleCount: styleCount,
+            preferredFaceIDs: preferredFaceIDs
+        )
+    }
 
     /// Display label for the family count. The number matches what the family
     /// checkbox activates, not how many files happen to exist.
@@ -371,13 +392,22 @@ public struct CatalogSnapshot: Sendable {
                     families.append(makeFamily(
                         faces: faces,
                         range: start..<index,
-                        displayName: displayName
+                        displayName: displayName,
+                        sortKey: meta[key]?.sortKey ?? ""
                     ))
                     start = index
                 }
             }
         }
 
+        return makeSnapshot(faces: faces, families: families)
+    }
+
+    /// Rebuilds indices and installed-name ownership for a face/family array.
+    private static func makeSnapshot(
+        faces: [CatalogFace],
+        families: [CatalogFamily]
+    ) -> CatalogSnapshot {
         var installedPostScriptOwners: [String: String] = [:]
         for face in faces
         where face.fileStatus == "ok" && FontLocation.isInstalledFont(path: face.path) {
@@ -406,10 +436,57 @@ public struct CatalogSnapshot: Sendable {
         )
     }
 
+    /// Merges a rebuild of only the affected families into an existing
+    /// snapshot. Returns nil when the family keys collide, so callers can fall
+    /// back to a full build.
+    static func merged(
+        previous: CatalogSnapshot,
+        rebuilt: CatalogSnapshot,
+        affectedFamilyIDs: Set<String>
+    ) -> CatalogSnapshot? {
+        var families = previous.families.filter {
+            !affectedFamilyIDs.contains($0.id)
+        }
+        for family in rebuilt.families {
+            var low = 0
+            var high = families.count
+            while low < high {
+                let middle = (low + high) / 2
+                let existing = families[middle]
+                if existing.sortKey < family.sortKey
+                    || (existing.sortKey == family.sortKey && existing.id < family.id) {
+                    low = middle + 1
+                } else {
+                    high = middle
+                }
+            }
+            if low < families.count, families[low].id == family.id {
+                return nil
+            }
+            families.insert(family, at: low)
+        }
+
+        var faces: [CatalogFace] = []
+        faces.reserveCapacity(previous.faces.count + rebuilt.faces.count)
+        var ranged: [CatalogFamily] = []
+        ranged.reserveCapacity(families.count)
+        for family in families {
+            let start = faces.count
+            if affectedFamilyIDs.contains(family.id) {
+                faces.append(contentsOf: rebuilt.faces(in: family))
+            } else {
+                faces.append(contentsOf: previous.faces(in: family))
+            }
+            ranged.append(family.withRange(start..<faces.count))
+        }
+        return makeSnapshot(faces: faces, families: ranged)
+    }
+
     private static func makeFamily(
         faces: [CatalogFace],
         range: Range<Int>,
-        displayName: String
+        displayName: String,
+        sortKey: String
     ) -> CatalogFamily {
         let name = displayName
         var parts: [String] = [searchFold(name)]
@@ -451,6 +528,7 @@ public struct CatalogSnapshot: Sendable {
         }
         return CatalogFamily(
             id: faces[range.lowerBound].familyKey,
+            sortKey: sortKey,
             name: name,
             faceRange: range,
             searchBlob: Data(parts.joined(separator: "\u{1}").utf8),

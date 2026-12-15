@@ -53,10 +53,10 @@ Locked decisions:
 - **Slider debounce check.** Confirm the size slider is smooth with derived
   fonts on the full library in a real window; add debounce only if a
   measurement shows it is needed.
-- **Scroll and RSS budget.** Offscreen row-step p99 is above the 8.3 ms budget;
-  median scroll RSS is under 300 MB but the p95 crosses it (see `BENCH.md`).
-  Measure a real window with signposts, then fix the cause rather than relaxing
-  the budget.
+- **Offscreen scroll baseline.** The historical offscreen row-step p99 is above
+  the 8.3 ms budget, while real-window commit and signpost work is under it (see
+  `BENCH.md`). Keep the offscreen figure as a regression signal; do not relax
+  the real-window budget without a reason in `AGENTS.md`.
 
 ### Phase 3 - Activation
 
@@ -69,9 +69,6 @@ Locked decisions:
 
 ### Phase 4 - Watcher
 
-- **Event replay.** Events while the app was closed rely on the launch rescan
-  and the five-minute sweep. Persist and replay FSEvents IDs if a real folder
-  proves this is not enough.
 - **Watcher tests in CI.** The FSEvents test is opt-in; decide whether a CI
   runner can own it reliably.
 
@@ -86,6 +83,10 @@ Locked decisions:
 - **Collection polish.** Nested collections, multi-select adds. Reordering needs
   an AppKit or custom-list solution; `List`/`OutlineGroup` swallow row drag and
   drop.
+- **Restore lost collection entries.** The current database has only the
+  surviving Jamati entries; `10k24`, `30 Love` and `Midjourney` have none.
+  Recover only from an approved backup or the user's explicit font list, through
+  the collection UI. Never import silently.
 - **Tags.** User tags with colors, auto tags from PANOSE, name and outline
   heuristics.
 - **Notes and ratings.**
@@ -162,11 +163,12 @@ a font.
 
 ### Open Source Gate
 
-- **Scroll and grid bench gate.** Wire real-window signpost measurements for the
-  list p99 and grid frame-rate budgets.
-- **Performance run.** Measure warm launch to first paint, real-window scroll,
-  grid frame rate, activation and steady RSS in Release on the real library.
-  Index, delta and search budgets are already gated in CI.
+- **Scroll and grid bench gate.** Real-window scripts and measurements exist
+  (`scripts/perf-scroll.sh`, `BENCH.md`); define a non-Instruments gate that CI
+  can run without requiring a GUI session.
+- **Performance run.** Warm launch to first painted row, one-family activation
+  and steady RSS under a real drag remain. List/grid commits, RSS, launch to
+  initial frame and the snapshot patch benchmark are recorded in `BENCH.md`.
 - **Release automation.** Run the signed and notarized release once a Developer
   ID certificate is available.
 
@@ -181,8 +183,8 @@ features are listed too, so the gap is explicit rather than implied.
   rescan, memory.
 - CFF/OTF, TTC/OTC, variable fonts: names, axes, units per em, feature tags.
 - Cloud-backed folders: no hang on placeholders, sane behavior when offline.
-- Delta: add, modify, delete and rename one file; watched event and five-minute
-  sweep both see it.
+- Delta: add, modify, delete and rename one file; watched event, cursor replay
+  and focused sweep all see it.
 - Duplicate PostScript names across folders are reported, not silently merged.
 
 **Activation**
@@ -310,9 +312,9 @@ features are listed too, so the gap is explicit rather than implied.
 - **Real library.** The Dropbox folders are indexed and were split from the
   provider root without re-reading. Still needs a spot check of parsed names
   after the file-name fallback, and a timed full rescan per folder.
-- **Real window scroll.** The browser renders correctly offscreen and the list
-  container met its budget in the spike. First-paint and p99 frame time in a real
-  window, with preview fonts loading, still need signposts or Instruments.
+- **Real window scroll.** Real-window commit and signpost timings are recorded
+  in `BENCH.md`. First-paint-to-row timing and steady RSS under an actual
+  trackpad drag still need verification.
 - **Bug batch after first launch.** All Fonts selection, grid fitting, slider
   smoothness and the no-results footer were fixed and checked in headless
   captures; each still needs one pass in the live window.
@@ -332,8 +334,10 @@ features are listed too, so the gap is explicit rather than implied.
   sees the font, quit and relaunch, and confirm the dot and journal survive.
   No fontd integration test runs in CI.
 - **Watching a real folder.** Drop a font into a watched Dropbox folder and
-  confirm it appears within the debounce without a full rescan; check the
-  five-minute sweep after quitting and relaunching.
+  confirm it appears within the debounce without a full rescan. Quit, change a
+  watched folder while closed, and relaunch: confirm cursor replay applies the
+  delta without a full scan, and that no scan runs while the app is backgrounded.
+  Confirm the rare cloud sweep still reconciles materialized files.
 - **Cloud placeholders.** Dataless and iCloud placeholders are skipped with
   `skippedCloud`; files never indexed create no row and no warning. Indexed files
   that become online-only keep their faces and show as unavailable; materialized
@@ -445,7 +449,10 @@ features are listed too, so the gap is explicit rather than implied.
 - **Repo hygiene.** No fonts, databases, signing material or generated icons are
   tracked; `scripts/ci.sh` rejects forbidden files.
 - **Real-window perf capture.** `scripts/perf-window.sh` records App Launch and
-  Animation Hitches traces; `docs/PERF.md` defines the protocol.
+  Animation Hitches traces; `scripts/perf-launch.sh` reports a three-run launch
+  median; `scripts/perf-scroll.sh` records list/grid Core Animation commits and
+  samples RSS without manual scrolling. `docs/PERF.md` defines the protocol and
+  `BENCH.md` records the results.
 - **In-app help.** A ⌘? Help window covers the library, activation, previews,
   warnings, Google Fonts and known limits; `--headless help` renders it.
 - **List container.** Fixed-height SwiftUI lazy stack chosen over `NSTableView`
@@ -495,9 +502,22 @@ features are listed too, so the gap is explicit rather than implied.
 - **Activation UI.** Trailing activation square on rows and tiles with none,
   partial, all and installed states; click activates or deactivates the whole
   family.
-- **Watcher.** FSEvents reports `(root, path)` pairs; one-second debounce;
-  directory events rescan the folder, file events scan only those files. Five
-  minute sweep covers missed events.
+- **Watcher.** FSEvents carries file/directory flags and event IDs; file events
+  delta-scan, directory events scan their subtree, and dropped/root events force
+  a full root scan. Focus-gated sweeps and a persisted `sync_cursor` replay close
+  the gap across relaunches.
+- **Scanner.** One `stat` per item for type, size, inode, mtime and dataless
+  state; stamp-map delta detection, bounded parallel parse, removed files marked
+  missing, one transaction per scan. Already-cloud rows are not rewritten.
+- **Focus-gated scanning.** No automatic scan runs while the app is inactive or
+  the session is locked. Buffered FSEvents paths apply on activation; cloud
+  provider roots full-scan only after focus, at most once per six hours. A scan
+  in flight is cancelled when focus is lost.
+- **Delta snapshot patch.** Deltas of up to 200 changed files rebuild only the
+  affected families and merge them into the previous snapshot; larger deltas,
+  fallback-name mode and family-key collisions fall back to a full rebuild.
+- **CLI inspection.** `urfonts-cli inspect` reports the SFNT faces the scanner
+  stores, not every CoreText named instance of a variable font.
 - **Scan serialization and safe errors.** One shared `LibraryScanner` actor
   serializes watcher, sweep, rescan and import scans. `apply` reuses a globally
   existing file row instead of inserting a duplicate. Raw database errors are
@@ -540,10 +560,14 @@ features are listed too, so the gap is explicit rather than implied.
   and an Index Coverage action in the filter popover.
 - **Character filter.** "Contains characters" requires every scalar in the
   loaded ranges; filters combine with script, kind, italic and bold.
-- **Collections.** Create, rename, delete; add or remove a family from the row
-  context menu; sidebar selection filters by collection; member faces survive a
-  missing file. Context menu activates or deactivates all stored faces. The list
-  is always alphabetical because there is no drag reordering.
+- **Collections.** Append-only `collections.sqlite3` via `UrFontsUserData`;
+  create, rename, delete; add or remove a family from the row context menu;
+  sidebar selection filters by collection; entries survive a missing font.
+  Context menu activates or deactivates all stored faces. The list is always
+  alphabetical because there is no drag reordering.
+- **Collection isolation.** The library scanner, watcher, snapshot patcher and
+  CLI cannot compile against or open the collection store. Reparse, deletion,
+  ignore, missing cleanup and folder removal cannot alter collection data.
 - **Nested folders.** The sidebar mirrors indexed directories with native
   List/OutlineGroup rows, path-prefix selection, family counts, and watched
   icons.
@@ -558,8 +582,8 @@ features are listed too, so the gap is explicit rather than implied.
   adopts rows, parent scans skip deeper subtrees, and removal re-parents rows to
   the deepest remaining ancestor.
 - **Missing cleanup.** Remove Missing Entries in Warnings deletes stale rows
-  after confirmation, including their collection membership. No file on disk is
-  touched.
+  after confirmation. Collection entries are in the separate user-data store
+  and are unaffected. No file on disk is touched.
 - **Warnings.** Live duplicate PostScript names and missing files, grouped in
   collapsible disclosure sections, with right-click copy and reveal/copy-path.
   Duplicate names are informational; activation is still allowed.

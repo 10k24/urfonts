@@ -22,9 +22,17 @@ let package = Package(
         ),
         .executableTarget(
             name: "UrFonts",
-            dependencies: ["UrFontsCore"],
+            dependencies: ["UrFontsCore", "UrFontsUserData"],
             path: "Sources/UrFonts",
             swiftSettings: [.defaultIsolation(MainActor.self)]
+        ),
+        .target(
+            name: "UrFontsUserData",
+            dependencies: [
+                "UrFontsCore",
+                .product(name: "GRDB", package: "GRDB.swift"),
+            ],
+            path: "Sources/UrFontsUserData"
         ),
         .executableTarget(
             name: "urfonts-cli",
@@ -46,6 +54,7 @@ let package = Package(
             dependencies: [
                 "UrFontsCore",
                 "UrFontsFixtures",
+                "UrFontsUserData",
                 .product(name: "GRDB", package: "GRDB.swift"),
             ],
             path: "Tests/UrFontsCoreTests"

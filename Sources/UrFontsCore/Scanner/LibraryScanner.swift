@@ -14,6 +14,8 @@ public struct ScanReport: Sendable, Equatable {
     public let updatedCloudFiles: Int
     public let faces: Int
     public let seconds: Double
+    /// File rows whose faces or status changed. Used to patch the snapshot.
+    public let changedFileIDs: Set<String>
 
     /// A scan with no changed rows does not need a full snapshot rebuild.
     public var hasChanges: Bool {
@@ -70,7 +72,7 @@ public actor LibraryScanner {
         try adoptFromAncestors(folderID: folderID, path: folderPath, roots: roots)
         let existing = try database.existingFiles(folderID: folderID)
 
-        guard let enumeration = enumerate(
+        guard let enumeration = try enumerate(
             folder: URL(fileURLWithPath: folderPath),
             ignoring: skip
         ) else {
@@ -78,7 +80,12 @@ public actor LibraryScanner {
         }
         let candidates = enumeration.files
         let skippedCloud = enumeration.skippedCloud
-        let updatedCloud = try database.markCloudFiles(paths: Array(skippedCloud))
+        // Already-cloud rows are not rewritten on every sweep. File Provider
+        // roots can hold tens of thousands of placeholders.
+        let cloudToMark = skippedCloud.filter {
+            existing[$0]?.stamp.status != "cloud"
+        }
+        let updatedCloud = try database.markCloudFiles(paths: Array(cloudToMark))
 
         let currentVersion = FontFileParser.version
         var pending: [(url: URL, stamp: FileStamp)] = []
@@ -117,16 +124,20 @@ public actor LibraryScanner {
         }
 
         let outcomes = await parse(candidates: pending)
+        try Task.checkCancellation()
         let parsed = outcomes.compactMap(\.file)
         let failed = outcomes.filter { $0.file == nil }.count
         let cloudErrors = outcomes.filter(\.cloudError).count
 
-        try database.apply(
+        let touched = try database.apply(
             folderID: folderID,
             parsed: parsed,
             removed: removed,
             existing: existing
         )
+        let changedFileIDs = touched
+            .union(removed.compactMap { existing[$0]?.id })
+            .union(cloudToMark.compactMap { existing[$0]?.id })
         try database.finishScan(folderID: folderID)
 
         return ScanReport(
@@ -141,7 +152,8 @@ public actor LibraryScanner {
             cloudErrors: cloudErrors,
             updatedCloudFiles: updatedCloud,
             faces: parsed.reduce(0) { $0 + $1.faces.count },
-            seconds: Date().timeIntervalSince(started)
+            seconds: Date().timeIntervalSince(started),
+            changedFileIDs: changedFileIDs
         )
     }
 
@@ -164,7 +176,6 @@ public actor LibraryScanner {
             folderID: folderID,
             paths: Array(canonicalChanges)
         )
-        let manager = FileManager.default
 
         var pending: [(url: URL, stamp: FileStamp)] = []
         var removed: [String] = []
@@ -175,6 +186,7 @@ public actor LibraryScanner {
         var seen = 0
 
         for path in canonicalChanges {
+            try Task.checkCancellation()
             guard !skip.contains(where: { LibraryPath.isInside(path, root: $0) }) else {
                 continue
             }
@@ -182,19 +194,19 @@ public actor LibraryScanner {
             guard fontExtensions.contains(fileURL.pathExtension.lowercased()) else { continue }
             seen += 1
 
-            var isDirectory: ObjCBool = false
-            guard manager.fileExists(atPath: path, isDirectory: &isDirectory) else {
+            guard let metadata = metadata(for: fileURL) else {
                 if let known = existing[path], known.stamp.status != "missing" {
                     removed.append(path)
                 }
                 continue
             }
-            guard !isDirectory.boolValue else { continue }
-            if isPlaceholder(fileURL) {
+            guard !metadata.isDirectory else { continue }
+            if isPlaceholder(fileURL, metadata: metadata) {
                 skippedCloud.insert(path)
                 continue
             }
-            guard let stamp = stamp(for: fileURL) else { continue }
+            guard metadata.isRegularFile else { continue }
+            let stamp = metadata.stamp
 
             if let known = existing[path],
                known.stamp.status == "ok",
@@ -214,16 +226,23 @@ public actor LibraryScanner {
         }
 
         let outcomes = await parse(candidates: pending)
+        try Task.checkCancellation()
         let parsed = outcomes.compactMap(\.file)
         let failed = outcomes.filter { $0.file == nil }.count
         let cloudErrors = outcomes.filter(\.cloudError).count
-        let updatedCloud = try database.markCloudFiles(paths: Array(skippedCloud))
-        try database.apply(
+        let cloudToMark = skippedCloud.filter {
+            existing[$0]?.stamp.status != "cloud"
+        }
+        let updatedCloud = try database.markCloudFiles(paths: Array(cloudToMark))
+        let touched = try database.apply(
             folderID: folderID,
             parsed: parsed,
             removed: removed,
             existing: existing
         )
+        let changedFileIDs = touched
+            .union(removed.compactMap { existing[$0]?.id })
+            .union(cloudToMark.compactMap { existing[$0]?.id })
         try database.finishScan(folderID: folderID)
 
         return ScanReport(
@@ -238,7 +257,8 @@ public actor LibraryScanner {
             cloudErrors: cloudErrors,
             updatedCloudFiles: updatedCloud,
             faces: parsed.reduce(0) { $0 + $1.faces.count },
-            seconds: Date().timeIntervalSince(started)
+            seconds: Date().timeIntervalSince(started),
+            changedFileIDs: changedFileIDs
         )
     }
 
@@ -266,13 +286,14 @@ public actor LibraryScanner {
     private func fontPaths(inSubtree path: String) -> Set<String>? {
         guard let enumerator = FileManager.default.enumerator(
             at: URL(fileURLWithPath: path),
-            includingPropertiesForKeys: [.isRegularFileKey],
+            includingPropertiesForKeys: nil,
             options: [.skipsHiddenFiles]
         ) else {
             return nil
         }
         var paths = Set<String>()
         while let item = enumerator.nextObject() as? URL {
+            if Task.isCancelled { return paths }
             if fontExtensions.contains(item.pathExtension.lowercased()) {
                 paths.insert(canonicalPath(item.path))
             }
@@ -289,46 +310,43 @@ public actor LibraryScanner {
         LibraryPath.canonical(path)
     }
 
-    private func resourceKeys() -> Set<URLResourceKey> {
-        [
-            .isRegularFileKey,
-            .fileSizeKey,
-            .contentModificationDateKey,
-            .fileResourceIdentifierKey,
-        ]
+    private struct FileMetadata {
+        let isDirectory: Bool
+        let isRegularFile: Bool
+        let dataless: Bool
+        let stamp: FileStamp
     }
 
-    private func stamp(for url: URL) -> FileStamp? {
-        guard let values = try? url.resourceValues(forKeys: resourceKeys()),
-              values.isRegularFile == true else {
-            return nil
-        }
-        let size = Int64(values.fileSize ?? 0)
-        let seconds = values.contentModificationDate?.timeIntervalSince1970 ?? 0
-        return FileStamp(
-            inode: (values.fileResourceIdentifier as? NSNumber)?.int64Value,
-            size: size,
-            modifiedNs: Int64((seconds * 1_000_000_000).rounded()),
-            parseVersion: FontFileParser.version,
-            status: "ok"
+    /// One `stat` supplies type, size, inode, mtime and the dataless flag.
+    /// Letting URL fetch the same properties costs an extra File Provider round
+    /// trip per item on cloud roots.
+    private func metadata(for url: URL) -> FileMetadata? {
+        var info = stat()
+        guard stat(url.path, &info) == 0 else { return nil }
+        let mode = info.st_mode & S_IFMT
+        let mtime = info.st_mtimespec
+        return FileMetadata(
+            isDirectory: mode == S_IFDIR,
+            isRegularFile: mode == S_IFREG,
+            dataless: (info.st_flags & UInt32(SF_DATALESS)) != 0,
+            stamp: FileStamp(
+                inode: Int64(info.st_ino),
+                size: Int64(info.st_size),
+                modifiedNs: Int64(mtime.tv_sec) * 1_000_000_000
+                    + Int64(mtime.tv_nsec),
+                parseVersion: FontFileParser.version,
+                status: "ok"
+            )
         )
     }
 
     private func enumerate(
         folder: URL,
         ignoring ignored: [String]
-    ) -> (files: [(url: URL, stamp: FileStamp)], skippedCloud: Set<String>)? {
-        let keys: [URLResourceKey] = [
-            .isRegularFileKey,
-            .isDirectoryKey,
-            .fileSizeKey,
-            .contentModificationDateKey,
-            .fileResourceIdentifierKey,
-            .ubiquitousItemDownloadingStatusKey,
-        ]
+    ) throws -> (files: [(url: URL, stamp: FileStamp)], skippedCloud: Set<String>)? {
         guard let enumerator = FileManager.default.enumerator(
             at: folder,
-            includingPropertiesForKeys: keys,
+            includingPropertiesForKeys: nil,
             options: [.skipsHiddenFiles],
             errorHandler: { _, _ in true }
         ) else {
@@ -337,58 +355,53 @@ public actor LibraryScanner {
 
         var result: [(url: URL, stamp: FileStamp)] = []
         var skippedCloud = Set<String>()
+        var visited = 0
         while let item = enumerator.nextObject() as? URL {
+            visited += 1
+            if visited.isMultiple(of: 256) {
+                try Task.checkCancellation()
+            }
+            guard let metadata = metadata(for: item) else { continue }
             let path = item.path
-            let values = try? item.resourceValues(forKeys: Set(keys))
-            let isDirectory = values?.isDirectory ?? false
             if ignored.contains(where: { LibraryPath.isInside(path, root: $0) }) {
                 // Skip the whole subtree; an ignored folder can hold many files.
-                if isDirectory {
+                if metadata.isDirectory {
                     enumerator.skipDescendants()
                 }
                 continue
             }
-            if isPlaceholder(item, values: values) {
+            if isPlaceholder(item, metadata: metadata) {
                 skippedCloud.insert(path)
-                if isDirectory {
+                if metadata.isDirectory {
                     enumerator.skipDescendants()
                 }
                 continue
             }
-            guard fontExtensions.contains(item.pathExtension.lowercased()) else { continue }
-            guard let stamp = stamp(for: item) else { continue }
-            result.append((item, stamp))
+            guard metadata.isRegularFile else { continue }
+            guard fontExtensions.contains(item.pathExtension.lowercased()) else {
+                continue
+            }
+            result.append((item, metadata.stamp))
         }
         return (result, skippedCloud)
     }
 
-    private func isPlaceholder(
-        _ url: URL,
-        values: URLResourceValues? = nil
-    ) -> Bool {
+    private func isPlaceholder(_ url: URL, metadata: FileMetadata) -> Bool {
         if let cloudPlaceholderCheck {
-            return cloudPlaceholderCheck(url, values)
+            return cloudPlaceholderCheck(url, nil)
         }
-        return isCloudPlaceholder(url, values: values)
-    }
-
-    /// File Provider dataless files and iCloud placeholders. Reading either can
-    /// block on the provider, so they are skipped until materialized.
-    private func isCloudPlaceholder(
-        _ url: URL,
-        values: URLResourceValues? = nil
-    ) -> Bool {
-        let resourceValues = values ?? (try? url.resourceValues(
-            forKeys: [.ubiquitousItemDownloadingStatusKey]
-        ))
-        if resourceValues?.ubiquitousItemDownloadingStatus == .notDownloaded {
+        if metadata.dataless {
             return true
         }
-        var info = stat()
-        if stat(url.path, &info) == 0 {
-            return (info.st_flags & UInt32(SF_DATALESS)) != 0
+        // iCloud Drive placeholders use the same dataless flag on current
+        // systems. Keep the provider status as a fallback for older volumes.
+        guard url.path.contains("/Library/Mobile Documents/") else {
+            return false
         }
-        return false
+        let values = try? url.resourceValues(
+            forKeys: [.ubiquitousItemDownloadingStatusKey]
+        )
+        return values?.ubiquitousItemDownloadingStatus == .notDownloaded
     }
 
     /// Ignored subtrees plus subtrees owned by a deeper indexed root. A parent
@@ -452,7 +465,8 @@ public actor LibraryScanner {
         return await withTaskGroup(of: [ParseOutcome].self) { group in
             for chunk in chunks {
                 group.addTask {
-                    chunk.map { candidate in
+                    if Task.isCancelled { return [] }
+                    return chunk.map { candidate in
                         do {
                             let faces = try FontFileParser.parse(url: candidate.url)
                             return ParseOutcome(

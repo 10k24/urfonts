@@ -93,6 +93,36 @@ median from process start to the initial frame:
 The App Launch template stops at the initial frame, so this is not the
 first-painted-row budget. Do not read the median as a pass or fail for that gate.
 
+### Background
+
+The app was launched without focus against a copy of the real library database
+with every `last_scan_at` forced to zero. This makes every watched root due if a
+background scan is possible.
+
+| Measurement | Result | Budget | Status |
+|---|---|---|---|
+| Unfocused CPU over 80 s | 0.0% | under 5% | pass |
+| `last_scan_at` changes | none | none | pass |
+
+The initial scan and explicit rescans run only while focused. Their CPU is not
+part of the background budget. On this library the warm full scan now completes
+in about 4–5 s; the old five-minute sweep took 3m08s because it fetched multiple
+URL resource values per item and rewrote every cloud row. With a valid FSEvents
+cursor, a warm relaunch replays deltas and does not full-scan the watched roots.
+
+### Snapshot delta
+
+Release, 23,000-font fixture, one changed file:
+
+| Measurement | Result |
+|---|---|
+| Patched snapshot | 65.5 ms |
+| Full snapshot rebuild | 410.0 ms |
+
+Run with `URFONTS_PATCH_BENCH=1 swift test -c release --filter SnapshotPatch`.
+The patch rebuilds only the affected families; the full rebuild remains the
+fallback for large deltas.
+
 ### List scroll
 
 `./scripts/perf-scroll.sh 30` drives the real browser list and records Core

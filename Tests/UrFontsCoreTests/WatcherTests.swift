@@ -6,6 +6,18 @@ import UrFontsCore
 /// `URFONTS_WATCH_TEST=1 swift test --filter folderWatcher`.
 @Suite("Watcher")
 struct WatcherTests {
+    @Test("scope is stable for the same volume")
+    func scopeIsStable() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("urfonts-scope-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let first = try #require(FolderWatcher.scope(for: [root.path]))
+        let second = try #require(FolderWatcher.scope(for: [root.path]))
+        #expect(first == second)
+    }
+
     @Test(
         "reports the watched root when a file appears",
         .enabled(if: ProcessInfo.processInfo.environment["URFONTS_WATCH_TEST"] == "1")
@@ -34,8 +46,8 @@ struct WatcherTests {
 
         let watcher = FolderWatcher()
         try await confirmation("change reported", expectedCount: 1) { confirm in
-            watcher.start(roots: [root.path]) { changes in
-                if changes.contains(where: { $0.root == root.path }), first.take() {
+            watcher.start(roots: [root.path], since: nil) { batch in
+                if batch.events.contains(where: { $0.root == root.path }), first.take() {
                     confirm()
                 }
             }

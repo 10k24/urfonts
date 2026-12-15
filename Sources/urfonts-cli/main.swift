@@ -320,7 +320,7 @@ case "scope":
     exit(registered > 0 ? 0 : 1)
 
 case "version":
-    print("urfonts-cli 0.1")
+    print("urfonts-cli 0.2")
     exit(0)
 
 default:

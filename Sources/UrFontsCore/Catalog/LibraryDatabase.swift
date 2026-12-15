@@ -28,6 +28,20 @@ public struct FontCollection: Sendable, Identifiable, Equatable {
     public let sort: Int
     public let createdAt: Double
     public let faceCount: Int
+
+    public init(
+        id: String,
+        name: String,
+        sort: Int,
+        createdAt: Double,
+        faceCount: Int
+    ) {
+        self.id = id
+        self.name = name
+        self.sort = sort
+        self.createdAt = createdAt
+        self.faceCount = faceCount
+    }
 }
 
 public struct SavedSample: Sendable, Identifiable, Equatable {
@@ -102,6 +116,9 @@ public struct LibraryFolder: Sendable, Identifiable, Equatable {
     public let available: Bool
     public let fileCount: Int
     public let displayName: String?
+    /// Last completed scan. Automatic sweep policy reads this instead of
+    /// keeping a second clock in the app.
+    public let lastScanAt: Date?
 
     /// Label only. Renaming never touches the folder on disk.
     public var name: String {
@@ -130,6 +147,20 @@ public struct ScannedFile: Sendable {
         self.url = url
         self.stamp = stamp
         self.faces = faces
+    }
+}
+
+/// Durable FSEvents replay checkpoint. The scope binds the event ID to the
+/// exact set of volumes the stream watches.
+public struct ScanCursor: Sendable, Equatable {
+    public let scope: String
+    public let eventID: UInt64
+    public let updatedAt: Date
+
+    public init(scope: String, eventID: UInt64, updatedAt: Date) {
+        self.scope = scope
+        self.eventID = eventID
+        self.updatedAt = updatedAt
     }
 }
 
@@ -332,6 +363,37 @@ public final class LibraryDatabase: Sendable {
                   )
                 """)
         }
+        migrator.registerMigration("v12") { db in
+            // One replay checkpoint per watched volume set. An event ID is only
+            // meaningful for the volume identity it came from.
+            try db.execute(sql: """
+                CREATE TABLE sync_cursor (
+                    scope TEXT PRIMARY KEY NOT NULL,
+                    event_id INTEGER NOT NULL,
+                    updated_at REAL NOT NULL
+                );
+                """)
+        }
+        migrator.registerMigration("v13") { db in
+            // New databases shipped after collections moved to the user-data
+            // store should not carry empty legacy tables. Existing databases
+            // with collection rows are left for the one-time user-data import.
+            let hasCollections = (try Int.fetchOne(
+                db,
+                sql: """
+                    SELECT COUNT(*) FROM sqlite_master
+                    WHERE type = 'table' AND name = 'collection'
+                    """
+            ) ?? 0) > 0
+            guard hasCollections else { return }
+            let count = try Int.fetchOne(
+                db,
+                sql: "SELECT COUNT(*) FROM collection"
+            ) ?? 0
+            guard count == 0 else { return }
+            try db.execute(sql: "DROP TABLE IF EXISTS collection_item")
+            try db.execute(sql: "DROP TABLE IF EXISTS collection")
+        }
         try migrator.migrate(queue)
     }
 
@@ -454,7 +516,8 @@ public final class LibraryDatabase: Sendable {
     }
 
     /// Deletes the file rows under a path prefix. The font files stay on disk;
-    /// faces, activation rows and collection items cascade.
+    /// faces and activation rows cascade. Collections are in the separate
+    /// user-data store and are not affected.
     @discardableResult
     public func deleteFiles(under path: String) throws -> Int {
         let prefix = path.hasSuffix("/") ? path : path + "/"
@@ -477,7 +540,10 @@ public final class LibraryDatabase: Sendable {
             var updated = 0
             for path in paths {
                 try db.execute(
-                    sql: "UPDATE file SET status = 'cloud', last_seen = ? WHERE path = ?",
+                    sql: """
+                        UPDATE file SET status = 'cloud', last_seen = ?
+                        WHERE path = ? AND status <> 'cloud'
+                        """,
                     arguments: [now, path]
                 )
                 updated += db.changesCount
@@ -504,18 +570,23 @@ public final class LibraryDatabase: Sendable {
                        (SELECT COUNT(*) FROM file
                         WHERE substr(file.path, 1, length(folder.path) + 1)
                             = folder.path || '/') AS file_count,
-                       folder.display_name
+                       folder.display_name, folder.last_scan_at
                 FROM folder
                 ORDER BY folder.sort_order ASC, folder.path COLLATE NOCASE ASC
                 """)
             return rows.map { row in
-                LibraryFolder(
+                let lastScanValue: Double? = row[6]
+                let lastScan = lastScanValue.map {
+                    Date(timeIntervalSince1970: $0)
+                }
+                return LibraryFolder(
                     id: row[0],
                     path: row[1],
                     kind: FolderKind(rawValue: row[2]) ?? .staticFolder,
                     available: row[3],
                     fileCount: row[4],
-                    displayName: row[5]
+                    displayName: row[5],
+                    lastScanAt: lastScan
                 )
             }
         }
@@ -526,6 +597,50 @@ public final class LibraryDatabase: Sendable {
             try db.execute(
                 sql: "UPDATE folder SET last_scan_at = ?, available = 1 WHERE id = ?",
                 arguments: [date.timeIntervalSince1970, folderID]
+            )
+        }
+    }
+
+    // MARK: - FSEvents cursor
+
+    public func scanCursor(scope: String) throws -> ScanCursor? {
+        try queue.read { db in
+            guard let row = try Row.fetchOne(
+                db,
+                sql: "SELECT event_id, updated_at FROM sync_cursor WHERE scope = ?",
+                arguments: [scope]
+            ) else {
+                return nil
+            }
+            let eventValue: Int64 = row[0]
+            let updated: Double = row[1]
+            return ScanCursor(
+                scope: scope,
+                eventID: UInt64(bitPattern: eventValue),
+                updatedAt: Date(timeIntervalSince1970: updated)
+            )
+        }
+    }
+
+    public func setScanCursor(
+        scope: String,
+        eventID: UInt64,
+        at date: Date = Date()
+    ) throws {
+        try queue.write { db in
+            try db.execute(
+                sql: """
+                    INSERT INTO sync_cursor (scope, event_id, updated_at)
+                    VALUES (?, ?, ?)
+                    ON CONFLICT(scope) DO UPDATE SET
+                        event_id = excluded.event_id,
+                        updated_at = excluded.updated_at
+                    """,
+                arguments: [
+                    scope,
+                    Int64(bitPattern: eventID),
+                    date.timeIntervalSince1970,
+                ]
             )
         }
     }
@@ -611,12 +726,14 @@ public final class LibraryDatabase: Sendable {
         parsed: [ScannedFile],
         removed: [String],
         existing: [String: ExistingFile]
-    ) throws {
-        guard !parsed.isEmpty || !removed.isEmpty else { return }
+    ) throws -> Set<String> {
+        guard !parsed.isEmpty || !removed.isEmpty else { return [] }
         let now = Date().timeIntervalSince1970
         let encoder = JSONEncoder()
 
-        try queue.write { db in
+        return try queue.write { db in
+            var touched = Set<String>()
+            touched.reserveCapacity(parsed.count + removed.count)
             for file in parsed {
                 let path = file.url.path
                 let local = existing[path]
@@ -629,6 +746,7 @@ public final class LibraryDatabase: Sendable {
                     : nil
                 let globalID: String? = global?["id"]
                 let fileID = local?.id ?? globalID ?? UUID().uuidString
+                touched.insert(fileID)
                 var priorActivations: [Row] = []
 
                 if local != nil || global != nil {
@@ -737,7 +855,11 @@ public final class LibraryDatabase: Sendable {
                     sql: "UPDATE file SET status = 'missing', last_seen = ? WHERE path = ?",
                     arguments: [now, path]
                 )
+                if let id = existing[path]?.id {
+                    touched.insert(id)
+                }
             }
+            return touched
         }
     }
 
@@ -801,119 +923,34 @@ public final class LibraryDatabase: Sendable {
 
     // MARK: - Collections
 
-    public func collections() throws -> [FontCollection] {
-        let collections = try queue.read { db in
-            let rows = try Row.fetchAll(db, sql: """
-                SELECT c.id, c.name, c.sort, c.created_at,
-                       (SELECT COUNT(*) FROM collection_item WHERE collection_id = c.id)
-                FROM collection c
-                ORDER BY c.sort, c.name COLLATE NOCASE
-                """)
-            return rows.map {
-                FontCollection(
-                    id: $0[0],
-                    name: $0[1],
-                    sort: $0[2],
-                    createdAt: $0[3],
-                    faceCount: $0[4]
-                )
-            }
-        }
-        // The sidebar has no drag reordering, so name order is the contract.
-        // Sorting here keeps the sidebar, collection menus and CLI consistent.
-        return collections.sorted { left, right in
-            let order = left.name.localizedStandardCompare(right.name)
-            if order == .orderedSame {
-                return left.createdAt < right.createdAt
-            }
-            return order == .orderedAscending
-        }
-    }
-
-    public func createCollection(name: String) throws -> String {
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let id = UUID().uuidString
-        try queue.write { db in
-            let sort = try Int.fetchOne(
+    /// One-time migration helpers. Collection reads and writes belong to
+    /// `UrFontsUserData`; this database only carries the legacy tables until
+    /// they have been copied and verified.
+    public func legacyCollectionTablesExist() throws -> Bool {
+        try queue.read { db in
+            let count = try Int.fetchOne(
                 db,
-                sql: "SELECT COALESCE(MAX(sort), -1) + 1 FROM collection"
+                sql: """
+                    SELECT COUNT(*) FROM sqlite_master
+                    WHERE type = 'table' AND name = 'collection'
+                    """
             ) ?? 0
-            try db.execute(sql: """
-                INSERT INTO collection (id, name, sort, created_at)
-                VALUES (?, ?, ?, ?)
-                """, arguments: [
-                    id,
-                    trimmed.isEmpty ? "Untitled" : trimmed,
-                    sort,
-                    Date().timeIntervalSince1970,
-                ])
+            return count > 0
         }
-        return id
     }
 
-    public func renameCollection(id: String, name: String) throws {
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+    public func backup(to url: URL) throws {
+        try FileManager.default.createDirectory(
+            at: url.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        try queue.vacuum(into: url.path)
+    }
+
+    public func dropLegacyCollectionTables() throws {
         try queue.write { db in
-            try db.execute(
-                sql: "UPDATE collection SET name = ? WHERE id = ?",
-                arguments: [trimmed, id]
-            )
-        }
-    }
-
-    public func deleteCollection(id: String) throws {
-        try queue.write { db in
-            try db.execute(sql: "DELETE FROM collection WHERE id = ?", arguments: [id])
-        }
-    }
-
-    public func addFaces(_ faceIDs: [String], toCollection collectionID: String) throws {
-        guard !faceIDs.isEmpty else { return }
-        try queue.write { db in
-            for faceID in faceIDs {
-                try db.execute(sql: """
-                    INSERT OR IGNORE INTO collection_item (collection_id, face_id)
-                    VALUES (?, ?)
-                    """, arguments: [collectionID, faceID])
-            }
-        }
-    }
-
-    public func removeFaces(_ faceIDs: [String], fromCollection collectionID: String) throws {
-        guard !faceIDs.isEmpty else { return }
-        try queue.write { db in
-            for faceID in faceIDs {
-                try db.execute(sql: """
-                    DELETE FROM collection_item
-                    WHERE collection_id = ? AND face_id = ?
-                    """, arguments: [collectionID, faceID])
-            }
-        }
-    }
-
-    public func faceIDs(inCollection collectionID: String) throws -> Set<String> {
-        try queue.read { db in
-            Set(try String.fetchAll(
-                db,
-                sql: "SELECT face_id FROM collection_item WHERE collection_id = ?",
-                arguments: [collectionID]
-            ))
-        }
-    }
-
-    /// faceID -> collection IDs, for checkmarks and menu state.
-    public func collectionMembership() throws -> [String: Set<String>] {
-        try queue.read { db in
-            let rows = try Row.fetchAll(
-                db,
-                sql: "SELECT collection_id, face_id FROM collection_item"
-            )
-            var result: [String: Set<String>] = [:]
-            for row in rows {
-                result[row[1], default: []].insert(row[0])
-            }
-            return result
+            try db.execute(sql: "DROP TABLE IF EXISTS collection_item")
+            try db.execute(sql: "DROP TABLE IF EXISTS collection")
         }
     }
 
@@ -1142,93 +1179,170 @@ public final class LibraryDatabase: Sendable {
         }
     }
 
-    public func snapshot(fallbackFileNames: Bool = false) throws -> CatalogSnapshot {
-        try queue.read { db in
-            let rows = try Row.fetchAll(db, sql: """
-                SELECT f.id AS face_id, f.file_id, f.face_index, f.postscript_name,
-                       f.family_name, f.style_name, f.full_name, f.weight_class,
-                       f.width_class, f.is_italic, f.is_variable, f.axes_json,
-                       f.units_per_em, f.x_height, f.cap_height, f.ascender,
-                       f.descender, f.vendor_id, f.embedding,
-                       file.path, file.status, f.script_mask, f.preview_mask
-                FROM face f
-                JOIN file ON file.id = f.file_id
-                """)
+    private static let faceSnapshotSQL = """
+        SELECT f.id AS face_id, f.file_id, f.face_index, f.postscript_name,
+               f.family_name, f.style_name, f.full_name, f.weight_class,
+               f.width_class, f.is_italic, f.is_variable, f.axes_json,
+               f.units_per_em, f.x_height, f.cap_height, f.ascender,
+               f.descender, f.vendor_id, f.embedding,
+               file.path, file.status, f.script_mask, f.preview_mask
+        FROM face f
+        JOIN file ON file.id = f.file_id
+        """
 
-            var faces: [CatalogFace] = []
-            faces.reserveCapacity(rows.count)
-            let decoder = JSONDecoder()
-            var familyKeys: [String: String] = [:]
-            familyKeys.reserveCapacity(rows.count / 4 + 1)
-            for row in rows {
-                // Positional reads: tens of thousands of rows times 22 columns
-                // is worth it.
-                let path: String = row[19]
-                let scriptMaskValue: Int64? = row[21]
-                let scriptMask = UInt64(max(0, scriptMaskValue ?? 0))
-                let previewMaskValue: Int64? = row[22]
-                let previewMask = UInt64(max(0, previewMaskValue ?? 0))
-                var family: String = row[4]
-                var style: String = row[5]
-                if fallbackFileNames {
-                    if CatalogSnapshot.isUselessName(family) {
-                        // Prefer a filename, then the font's own full name, then
-                        // its PostScript name. Only leave punctuation if every
-                        // source is useless.
-                        let fullName: String = row[6]
-                        let postscript: String = row[3]
-                        let candidates = [
-                            CatalogSnapshot.fileStem(path),
-                            fullName,
-                            postscript,
-                        ]
-                        if let replacement = candidates.first(
-                            where: { !CatalogSnapshot.isUselessName($0) }
-                        ) {
-                            family = replacement
-                        }
-                    }
-                    if CatalogSnapshot.isUselessName(style) {
-                        style = "Regular"
+    private static func questionMarks(_ count: Int) -> String {
+        Array(repeating: "?", count: count).joined(separator: ",")
+    }
+
+    private static func decodeFaces(
+        _ rows: [Row],
+        fallbackFileNames: Bool
+    ) -> [CatalogFace] {
+        var faces: [CatalogFace] = []
+        faces.reserveCapacity(rows.count)
+        let decoder = JSONDecoder()
+        var familyKeys: [String: String] = [:]
+        familyKeys.reserveCapacity(rows.count / 4 + 1)
+        for row in rows {
+            // Positional reads: tens of thousands of rows times 22 columns
+            // is worth it.
+            let path: String = row[19]
+            let scriptMaskValue: Int64? = row[21]
+            let scriptMask = UInt64(max(0, scriptMaskValue ?? 0))
+            let previewMaskValue: Int64? = row[22]
+            let previewMask = UInt64(max(0, previewMaskValue ?? 0))
+            var family: String = row[4]
+            var style: String = row[5]
+            if fallbackFileNames {
+                if CatalogSnapshot.isUselessName(family) {
+                    // Prefer a filename, then the font's own full name, then
+                    // its PostScript name. Only leave punctuation if every
+                    // source is useless.
+                    let fullName: String = row[6]
+                    let postscript: String = row[3]
+                    let candidates = [
+                        CatalogSnapshot.fileStem(path),
+                        fullName,
+                        postscript,
+                    ]
+                    if let replacement = candidates.first(
+                        where: { !CatalogSnapshot.isUselessName($0) }
+                    ) {
+                        family = replacement
                     }
                 }
-                let familyKey = familyKeys[family] ?? {
-                    let key = CatalogSnapshot.familyKey(family)
-                    familyKeys[family] = key
-                    return key
-                }()
-                let axesJSON: String? = row[11]
-                let axes = axesJSON
-                    .flatMap { $0.data(using: .utf8) }
-                    .flatMap { try? decoder.decode([FontAxis].self, from: $0) } ?? []
-                faces.append(CatalogFace(
-                    id: row[0],
-                    fileID: row[1],
-                    path: path,
-                    fileStatus: row[20],
-                    index: row[2],
-                    family: family,
-                    familyKey: familyKey,
-                    style: style,
-                    fullName: row[6],
-                    postscriptName: row[3],
-                    weightClass: row[7],
-                    widthClass: row[8],
-                    isItalic: row[9],
-                    isVariable: row[10],
-                    axes: axes,
-                    unitsPerEm: row[12],
-                    xHeight: row[13],
-                    capHeight: row[14],
-                    ascender: row[15],
-                    descender: row[16],
-                    vendorID: row[17],
-                    embedding: row[18],
-                    scriptMask: scriptMask,
-                    previewMask: previewMask
-                ))
+                if CatalogSnapshot.isUselessName(style) {
+                    style = "Regular"
+                }
             }
-            return CatalogSnapshot.build(faces: faces)
+            let familyKey = familyKeys[family] ?? {
+                let key = CatalogSnapshot.familyKey(family)
+                familyKeys[family] = key
+                return key
+            }()
+            let axesJSON: String? = row[11]
+            let axes = axesJSON
+                .flatMap { $0.data(using: .utf8) }
+                .flatMap { try? decoder.decode([FontAxis].self, from: $0) } ?? []
+            faces.append(CatalogFace(
+                id: row[0],
+                fileID: row[1],
+                path: path,
+                fileStatus: row[20],
+                index: row[2],
+                family: family,
+                familyKey: familyKey,
+                style: style,
+                fullName: row[6],
+                postscriptName: row[3],
+                weightClass: row[7],
+                widthClass: row[8],
+                isItalic: row[9],
+                isVariable: row[10],
+                axes: axes,
+                unitsPerEm: row[12],
+                xHeight: row[13],
+                capHeight: row[14],
+                ascender: row[15],
+                descender: row[16],
+                vendorID: row[17],
+                embedding: row[18],
+                scriptMask: scriptMask,
+                previewMask: previewMask
+            ))
+        }
+        return faces
+    }
+
+    public func snapshot(fallbackFileNames: Bool = false) throws -> CatalogSnapshot {
+        try queue.read { db in
+            let rows = try Row.fetchAll(db, sql: Self.faceSnapshotSQL)
+            return CatalogSnapshot.build(
+                faces: Self.decodeFaces(rows, fallbackFileNames: fallbackFileNames)
+            )
+        }
+    }
+
+    /// Rebuilds only the families touched by `changedFileIDs`. Returns nil when
+    /// the delta is too large or unsupported, so the caller can do a full build.
+    public func snapshot(
+        updating previous: CatalogSnapshot,
+        changedFileIDs: Set<String>,
+        fallbackFileNames: Bool = false
+    ) throws -> CatalogSnapshot? {
+        guard !fallbackFileNames,
+              !changedFileIDs.isEmpty,
+              previous.faceCount > 0,
+              changedFileIDs.count <= 200 else {
+            return nil
+        }
+
+        return try queue.read { db in
+            let ids = Array(changedFileIDs)
+            let idMarks = Self.questionMarks(ids.count)
+            let newRows = try Row.fetchAll(
+                db,
+                sql: "\(Self.faceSnapshotSQL) WHERE file.id IN (\(idMarks))",
+                arguments: StatementArguments(ids)
+            )
+            let newFaces = Self.decodeFaces(newRows, fallbackFileNames: false)
+            let oldFaces = previous.faces.filter {
+                changedFileIDs.contains($0.fileID)
+            }
+
+            var affectedFamilyIDs = Set(oldFaces.map(\.familyKey))
+            affectedFamilyIDs.formUnion(newFaces.map(\.familyKey))
+            guard !affectedFamilyIDs.isEmpty else { return nil }
+
+            // Raw family names can normalize to the same key. Include every
+            // stored spelling so a rebuilt family does not drop siblings.
+            let allNames = try String.fetchAll(
+                db,
+                sql: "SELECT DISTINCT family_name FROM face"
+            )
+            var names = Set(oldFaces.map(\.family))
+            names.formUnion(allNames.filter {
+                affectedFamilyIDs.contains(CatalogSnapshot.familyKey($0))
+            })
+            guard !names.isEmpty, names.count <= 200 else { return nil }
+
+            let nameList = Array(names)
+            let nameMarks = Self.questionMarks(nameList.count)
+            let affectedRows = try Row.fetchAll(
+                db,
+                sql: "\(Self.faceSnapshotSQL) WHERE f.family_name IN (\(nameMarks))",
+                arguments: StatementArguments(nameList)
+            )
+            let affectedFaces = Self.decodeFaces(
+                affectedRows,
+                fallbackFileNames: false
+            )
+            let rebuilt = CatalogSnapshot.build(faces: affectedFaces)
+            return CatalogSnapshot.merged(
+                previous: previous,
+                rebuilt: rebuilt,
+                affectedFamilyIDs: affectedFamilyIDs
+            )
         }
     }
 }

@@ -7,10 +7,21 @@ versions may change behavior.
 
 ## [Unreleased]
 
+Current pre-release: **0.2**. Source-only; not released.
+
 ### Added
 
-- Folder indexing with static and watched roots, FSEvents deltas, a five-minute
-  sweep and a nested folder tree built from indexed paths.
+- Collections now live in `collections.sqlite3`, an append-only event log owned
+  by the `UrFontsUserData` target. The store has no foreign keys to the font
+  index, records automatic backups, and is not linked into the scanner or CLI.
+- Automated real-window performance capture: `scripts/perf-launch.sh` for the
+  three-run launch median and `scripts/perf-scroll.sh` for list/grid commits,
+  RSS sampling and signpost timing.
+- `urfonts-cli inspect` reports the SFNT faces the scanner stores instead of
+  every CoreText named instance.
+- Folder indexing with static and watched roots, FSEvents deltas, persistent
+  event-ID replay, focus-gated fallback sweeps and a nested folder tree built
+  from indexed paths.
 - Read-only font parsing for `head`, `hhea`, `OS/2`, `name` and `fvar`, including
   TTC/OTC collections and variable font axes.
 - Family-first browser with list and grid layouts, fixed-height CoreText rows,
@@ -53,6 +64,9 @@ versions may change behavior.
 
 ### Changed
 
+- Small deltas patch only the affected catalog families instead of rebuilding
+  the full snapshot. The full build remains the fallback for large batches,
+  fallback-name mode and family-key collisions.
 - The development bundle is now `UrFonts.app`; the executable remains `UrFonts`.
 - Toolbar reload is scope-aware: folder and subfolder selections scan only that
   scope, and unchanged scans skip the full snapshot rebuild.
@@ -62,6 +76,17 @@ versions may change behavior.
 
 ### Fixed
 
+- Re-parsing a changed file preserves collection membership. Face deletion for a
+  re-parse cascaded `collection_item` rows away; collections are now an
+  append-only user-data store with no foreign keys to faces, and the legacy rows
+  were migrated with a verified backup.
+- Background scans no longer run while Ur Fonts is inactive or the session is
+  locked. FSEvents buffers paths and applies them on activation. Cloud roots get
+  no automatic full scan until focus, at most once per six hours, and already
+  cloud rows are not rewritten on every sweep.
+- Relaunches replay FSEvents from a stored checkpoint instead of rescanning
+  every watched folder. Directory events scan only their subtree. Dropped or
+  wrapped events still force a full root scan.
 - Family checkboxes activate every unique style. Duplicate OTF/TTF and WEB files
   collapse into one style with a preferred file; alternates remain visible but
   disabled. Placeholder name tables such as `false` no longer create fake

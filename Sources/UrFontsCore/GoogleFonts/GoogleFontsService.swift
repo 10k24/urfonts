@@ -197,7 +197,7 @@ public actor GoogleFontsService {
         )!
         components.queryItems = [URLQueryItem(name: "recursive", value: "1")]
         var request = URLRequest(url: components.url!)
-        request.setValue("UrFonts/0.1", forHTTPHeaderField: "User-Agent")
+        request.setValue("UrFonts/0.2", forHTTPHeaderField: "User-Agent")
         let (data, response) = try await URLSession.shared.data(for: request)
         try Self.validate(response)
         return try JSONDecoder().decode(TreeResponse.self, from: data)

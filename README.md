@@ -9,13 +9,17 @@ uniform-height CoreText previews, in-place activation and a delta scanner.
 
 [![CI](https://github.com/10k24/urfonts/actions/workflows/ci.yml/badge.svg)](https://github.com/10k24/urfonts/actions/workflows/ci.yml)
 
-**Status:** pre-release. **Source only:** no `.app` or DMG binaries are
+**Status:** 0.2 pre-release. **Source only:** no `.app` or DMG binaries are
 published. Build from source with Xcode 26 or newer.
 
 ## What works
 
 - Index watched or static folders. New installs seed the standard macOS font
-  folders. Files are read-only, never renamed or moved.
+  folders. Files are read-only, never renamed or moved. Automatic scans pause
+  while the app is inactive or the session is locked; cloud folders are never
+  swept until the app has focus. Relaunches replay FSEvents from a checkpoint
+  instead of rescanning unchanged folders, and small deltas patch only the
+  affected families.
 - Add individual font files or drop files and folders on the browser.
 - Family-first list and grid over tens of thousands of fonts, with search,
   filters, sorting and a nested folder tree.
@@ -71,8 +75,11 @@ swift test
 ## Where your data lives
 
 - **Library database:** `~/Library/Application Support/Ur Fonts/library.sqlite3`.
-  Folders, files, faces, activation journal, collections, samples and ignored
-  folder paths.
+  Folders, files, faces, activation journal, samples and ignored folder paths.
+  Rebuildable from your font folders.
+- **Collections:** `~/Library/Application Support/Ur Fonts/collections.sqlite3`.
+  Append-only user data with no foreign keys to the font index. Automatic
+  backups go in `.../Ur Fonts/Backups`.
 - **App preferences:** `~/Library/Preferences/com.10k24.urfonts.plist`.
   Appearance, system-font visibility, file-name fallback, first-run state and
   the selected saved sample. Inspect with `defaults read com.10k24.urfonts`.

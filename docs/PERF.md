@@ -97,6 +97,26 @@ done
 Stop the loop after a minute. Divide the kilobytes by 1024 for MiB. Budget: under
 300 MB steady, flat with library size.
 
+## Background CPU
+
+Automatic scanning is focus-gated. With Ur Fonts inactive or the session locked,
+no folder is enumerated and no database row is written. FSEvents may buffer
+paths; they are applied when the app becomes active. Cloud provider roots get no
+automatic full scan until focus, at most once per six hours while focused.
+
+On relaunch, a valid FSEvents cursor replays changes since the last applied
+event instead of rescanning watched roots. A missing or invalid cursor falls
+back to the launch rescan.
+
+Verify on a running build after startup settles:
+
+1. Activate another app so Ur Fonts is not frontmost.
+2. Watch `last_scan_at` in the library database; it must not change.
+3. Sample the process with `top -l 2 -pid <pid> -stats pid,cpu`. Idle CPU must
+   stay under 5%.
+
+Do not measure while the initial scan or an explicit rescan is running.
+
 ## Activation
 
 `./scripts/register-spike.sh` registers and unregisters real fonts through fontd.
