@@ -12,13 +12,10 @@ struct GoogleFontsView: View {
     @State private var detail: GoogleFontFamily?
 
     private var filtered: [GoogleFontFamily] {
-        let needle = model.query
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased()
-        guard !needle.isEmpty else { return families }
-        return families.filter {
-            $0.name.lowercased().contains(needle)
-                || $0.category.lowercased().contains(needle)
+        let search = SearchQuery(model.query)
+        guard !search.isEmpty else { return families }
+        return families.filter { family in
+            search.matches("\(family.name)\u{1}\(family.category)")
         }
     }
 

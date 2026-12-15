@@ -78,6 +78,9 @@ Current pre-release: **0.2**. Source-only; not released.
 
 ### Fixed
 
+- Search treats the query as whitespace-separated terms that may appear in any
+  order, so `baskerville new itc` and every other word order return the same
+  families. Browser, CLI and Google Fonts host search share one matcher.
 - Re-parsing a changed file preserves collection membership. Face deletion for a
   re-parse cascaded `collection_item` rows away; collections are now an
   append-only user-data store with no foreign keys to faces, and the legacy rows

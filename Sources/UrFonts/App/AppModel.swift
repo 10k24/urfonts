@@ -2864,12 +2864,9 @@ final class AppModel {
         if !showSystemFonts {
             families = families.filter { !snapshot.isSystemFamily($0) }
         }
-        let needle = query
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased()
-        if !needle.isEmpty {
-            let bytes = Data(needle.utf8)
-            families = families.filter { $0.searchBlob.range(of: bytes) != nil }
+        let search = SearchQuery(query)
+        if !search.isEmpty {
+            families = families.filter { search.matches($0.searchBlob) }
         }
         if filter.isActive {
             let scalars = filter.characterScalars

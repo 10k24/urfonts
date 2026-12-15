@@ -124,7 +124,9 @@ share `PreviewMetrics.controlScale`.
 
 `CatalogFilter` is a value type evaluated by the snapshot, which keeps filters
 testable without the app. Search covers family, style and PostScript names using
-a lowercased UTF-8 blob. Language and character facets wait on the coverage
+a lowercased UTF-8 blob. `SearchQuery` owns tokenization: whitespace-separated
+terms are required in any order anywhere in the blob. Browser, snapshot and host
+search share that matcher. Language and character facets wait on the coverage
 index. Coverage is a manual second pass because re-reading the library is
 expensive and cloud folders can block.
 

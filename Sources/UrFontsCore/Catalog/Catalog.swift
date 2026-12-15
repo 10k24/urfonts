@@ -83,6 +83,36 @@ public enum FontKindFilter: String, Sendable, CaseIterable {
     case staticFont = "static"
 }
 
+/// Whitespace-separated search terms. Every term must occur in the haystack.
+/// Term order and duplicates do not affect the result; empty queries match
+/// everything.
+public struct SearchQuery: Sendable, Equatable {
+    private let terms: [Data]
+
+    public init(_ raw: String) {
+        let folded = CatalogSnapshot.searchFold(raw)
+        var seen = Set<Data>()
+        var terms: [Data] = []
+        for word in folded.split(whereSeparator: { $0.isWhitespace }) {
+            let term = Data(word.utf8)
+            if seen.insert(term).inserted {
+                terms.append(term)
+            }
+        }
+        self.terms = terms
+    }
+
+    public var isEmpty: Bool { terms.isEmpty }
+
+    public func matches(_ haystack: Data) -> Bool {
+        terms.allSatisfy { haystack.range(of: $0) != nil }
+    }
+
+    public func matches(_ text: String) -> Bool {
+        matches(Data(CatalogSnapshot.searchFold(text).utf8))
+    }
+}
+
 /// Facets that do not need a coverage index.
 public struct CatalogFilter: Sendable, Equatable {
     public var kind: FontKindFilter = .any
@@ -235,7 +265,8 @@ public struct CatalogSnapshot: Sendable {
         faces[family.faceRange]
     }
 
-    /// Substring search across family, styles and PostScript names.
+    /// Token search across family, styles and PostScript names. Every
+    /// whitespace-separated term must occur in the family's search blob.
     public func families(matching query: String, limit: Int = 200) -> [CatalogFamily] {
         families(matching: query, filter: CatalogFilter(), limit: limit)
     }
@@ -245,15 +276,12 @@ public struct CatalogSnapshot: Sendable {
         filter: CatalogFilter,
         limit: Int = 200
     ) -> [CatalogFamily] {
-        let needle = Data(Self.searchFold(query).utf8)
+        let search = SearchQuery(query)
         var result: [CatalogFamily] = []
         result.reserveCapacity(min(limit, 64))
         for family in families {
-            if !needle.isEmpty,
-               family.searchBlob.range(of: needle) == nil {
-                continue
-            }
-            guard matches(family, filter: filter) else { continue }
+            guard search.matches(family.searchBlob),
+                  matches(family, filter: filter) else { continue }
             result.append(family)
             if result.count == limit { break }
         }

@@ -280,9 +280,12 @@ These are the facts the design rests on. Verify before changing any of them.
   family-key collisions rebuild the full snapshot. Unaffected families are
   reused; indices and installed-name ownership are recomputed from the merged
   faces.
-- Search covers family, styles and PostScript names. Family grouping uses a
-  case- and diacritic-folded key; search folds only lowercase because it runs on
-  every style and PostScript name.
+- Search covers family, styles and PostScript names. A query splits on
+  whitespace; every term must occur anywhere in the family blob, so term order
+  and duplicates do not change results. `SearchQuery` is the single matcher for
+  snapshot, browser and host search. Family grouping uses a case- and
+  diacritic-folded key; search folds only lowercase because it runs on every
+  style and PostScript name.
 - Facet filtering is a value type (`CatalogFilter`) evaluated by the snapshot, so
   it is testable without the app. Language and character facets wait for cmap
   coverage; do not fake them from font names.
