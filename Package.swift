@@ -37,7 +37,7 @@ let package = Package(
         .executableTarget(
             name: "urfonts-cli",
             dependencies: ["UrFontsCore"],
-            path: "Sources/urfonts-cli"
+            path: "Sources/UrFontsCLI"
         ),
         // Fixture generation only. Never linked into the app.
         .target(

@@ -624,7 +624,7 @@ Sources/UrFonts              SwiftUI app, MainActor by default
                              (Info, Windows planned)
 Sources/UrFontsUserData      append-only collection events, backups
                              (not linked into urfonts-cli)
-Sources/urfonts-cli          index, search, folders, activation, headless
+Sources/UrFontsCLI           index, search, folders, activation, headless
 BENCH.md                     Release measurements, method and raw numbers
 Tests/UrFontsCoreTests       parser, scanner, catalog, activation with fakes
 Tests/UrFontsSnapshotTests   planned: ImageRenderer golden images
